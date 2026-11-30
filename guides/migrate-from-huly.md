@@ -48,8 +48,14 @@ Huly keeps running until everything that can fail early has been checked:
 
    The script exits 0 only when both pass.
 
-Progress is kept in `.migration-state`. If the run stops after the switch, run the same
-command again: it continues from where it stopped. Or roll back as below.
+Progress is kept in `.migration-state`, tied to the Huly folder and the Docker project.
+A rerun with a different folder or project is refused.
+
+- **Stopped during preparation** (for example, a failed image pull): Huly is untouched.
+  Run the same command again and the preparation is redone.
+- **Stopped after the switch:** run the same command again and it continues from where it
+  stopped, or roll back as below. `--dry-run` is refused in this state: there is nothing
+  left to plan, and nothing is changed.
 
 ### Which Docker project
 

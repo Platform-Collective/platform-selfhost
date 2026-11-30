@@ -65,7 +65,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: shellcheck
         run: shellcheck migrate-from-huly.sh tests/migration/check-images.sh
       - name: Planner and merge tests
@@ -80,8 +80,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: hcengineering/huly-selfhost
           ref: ${{ env.HULY_SELFHOST_REF }}
@@ -96,10 +96,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: new
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: hcengineering/huly-selfhost
           ref: ${{ env.HULY_SELFHOST_REF }}
@@ -122,7 +122,7 @@ jobs:
           # the smoke tests always come from this repository (with the health check they use)
           rm -rf tests && cp -r ../new/tests . && cp ../new/healthcheck.sh .
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -146,8 +146,15 @@ jobs:
           snapshot new | diff /tmp/new.before -
           docker compose --project-directory huly ps --format '{{.Image}}' | grep -q '^hardcoreeng/'
 
-      - name: Interrupted before the switch leaves Huly running
+      - name: Failed pull, then retry; interrupted before the switch leaves Huly running
         run: |
+          # a registry outage during preparation: the config is already written here
+          if MIGRATE_TEST_FAIL_PULL=1 new/migrate-from-huly.sh "$PWD/huly" --yes; then exit 1; fi
+          grep -qx 'PHASE=preparing' new/.migration-state
+          [ -f new/huly_v7.conf ]
+          docker compose --project-directory huly ps --status running --format '{{.Image}}' | grep -q '^hardcoreeng/transactor'
+          # the retry redoes the preparation (real pull and nginx -t) instead of refusing
+          # the folder as an existing install
           if MIGRATE_TEST_INTERRUPT_AFTER=prepared new/migrate-from-huly.sh "$PWD/huly" --yes; then exit 1; fi
           grep -qx 'PHASE=prepared' new/.migration-state
           docker compose --project-directory huly ps --status running --format '{{.Image}}' | grep -q '^hardcoreeng/transactor'
@@ -161,6 +168,11 @@ jobs:
           grep -qx 'PHASE=stopped' new/.migration-state
           [ -z "$(docker ps -q --filter label=com.docker.compose.project=huly_v7)" ]
           grep -q 'Rolling back to Huly' new/migration-report.md
+          # a dry run past the switch is refused and changes nothing
+          cp new/.migration-state /tmp/state.before
+          if new/migrate-from-huly.sh "$PWD/huly" --dry-run; then exit 1; fi
+          cmp new/.migration-state /tmp/state.before
+          [ -z "$(docker ps -aq --filter label=com.docker.compose.project=huly_v7)" ]
           # running it again continues from .migration-state; it exits 0 only when services
           # are healthy and every workspace is upgraded and active
           new/migrate-from-huly.sh "$PWD/huly" --yes
@@ -223,7 +235,7 @@ jobs:
             docker logs "$s" > "logs/$s.log" 2>&1 || true
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: migrate-from-huly-logs

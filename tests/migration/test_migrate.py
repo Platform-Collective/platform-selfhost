@@ -46,7 +46,8 @@ def tree_hash(path):
     return h.hexdigest()
 
 
-class MigrationTest(unittest.TestCase):
+class MigrationFixture(unittest.TestCase):
+    """An upstream Huly folder and a copy of this repository, in a temporary directory."""
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="migrate-test-")
         self.huly = os.path.join(self.tmp, "huly-selfhost")
@@ -101,7 +102,8 @@ class MigrationTest(unittest.TestCase):
             svc["environment"] = huly_migrate.env_to_dict(svc.get("environment"))
         return cfg
 
-    # ------------------------------------------------------------------ tests
+
+class MigrationTest(MigrationFixture):
 
     def test_pristine_install_carries_values_only(self):
         self.migrate()
@@ -268,6 +270,111 @@ class MigrationTest(unittest.TestCase):
         checks = self.plan().split("## Check before migrating")[1].split("\n## ")[0]
         self.assertIn("SIDECAR_DATA", checks)
         self.assertIn("built from", checks)
+
+
+MUTATING_COMPOSE = {"up", "down", "start", "stop", "restart", "run", "pull", "create", "rm", "exec", "kill"}
+MUTATING_DOCKER = {"run", "start", "stop", "restart", "rm", "create", "kill", "exec"}
+
+DOCKER_SHIM = """#!/usr/bin/env bash
+# Records every docker call; fakes the ones that need a daemon with images (compose run =
+# nginx -t, compose pull) and passes the rest to the real docker CLI.
+printf '%s\\n' "$*" >> "$DOCKER_LOG"
+if [[ " $* " == *" compose "* ]]; then
+    case " $* " in *" run "*|*" pull "*) exit 0 ;; esac
+fi
+exec REAL_DOCKER "$@"
+"""
+
+
+class RetryPaths(MigrationFixture):
+    """Reruns after an interrupted or failed attempt: what a rerun may and may not do.
+    docker is replaced by a shim that records every call (see DOCKER_SHIM)."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = os.path.join(self.tmp, "bin")
+        os.makedirs(self.bin)
+        shim = os.path.join(self.bin, "docker")
+        open(shim, "w").write(DOCKER_SHIM.replace("REAL_DOCKER", shutil.which("docker")))
+        os.chmod(shim, 0o755)
+        self.log = os.path.join(self.tmp, "docker.log")
+        self.state = os.path.join(self.repo, ".migration-state")
+
+    def run_script(self, *args, expect, **env):
+        e = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", DOCKER_LOG=self.log, **env)
+        r = subprocess.run([os.path.join(self.repo, "migrate-from-huly.sh"), self.huly, *args],
+                           capture_output=True, text=True, env=e)
+        self.output = r.stdout + r.stderr
+        self.assertEqual(r.returncode, expect, self.output)
+
+    def docker_calls(self):
+        return open(self.log).read().splitlines() if os.path.exists(self.log) else []
+
+    def mutating_calls(self):
+        bad = []
+        for line in self.docker_calls():
+            words = line.split()
+            if "compose" in words:
+                if MUTATING_COMPOSE & set(words[words.index("compose") + 1:]):
+                    bad.append(line)
+            elif words and words[0] in MUTATING_DOCKER:
+                bad.append(line)
+        return bad
+
+    def write_state(self, phase):
+        huly = os.path.realpath(self.huly)
+        open(self.state, "w").write(f"HULY_DIR={huly}\nPROJECT=huly_v7\nPHASE={phase}\n")
+        return open(self.state).read()
+
+    def phase(self):
+        return re.search(r"^PHASE=(.*)$", open(self.state).read(), re.M).group(1)
+
+    def test_dry_run_refused_after_switch(self):
+        for phase in ("stopped", "started"):
+            before = self.write_state(phase)
+            self.run_script("--dry-run", expect=1)
+            self.assertIn("nothing to dry-run", self.output)
+            self.assertEqual(open(self.state).read(), before, phase)
+            self.assertEqual(self.mutating_calls(), [], phase)
+            self.assertFalse(os.path.exists(os.path.join(self.repo, ".migration")), phase)
+
+    def test_dry_run_before_switch_changes_nothing(self):
+        for phase in ("preparing", "prepared"):
+            before = self.write_state(phase)
+            self.run_script("--dry-run", expect=0)
+            self.assertEqual(open(self.state).read(), before, phase)
+            self.assertEqual(self.mutating_calls(), [], phase)
+
+    def test_retry_after_failed_pull(self):
+        customize_huly.main(self.huly)
+        self.run_script("--yes", expect=1, MIGRATE_TEST_FAIL_PULL="1")
+        self.assertEqual(self.phase(), "preparing")
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "huly_v7.conf")))
+        self.assertEqual(self.mutating_calls(), [], "nothing may run before the pull succeeds")
+
+        # the same source, but another project, is refused
+        self.run_script("--yes", "--project=someone_else", expect=1)
+        self.assertIn("--project=huly_v7", self.output)
+        self.assertEqual(self.phase(), "preparing")
+
+        # a plain rerun redoes the preparation and gets to the end of it
+        self.run_script("--yes", expect=1, MIGRATE_TEST_INTERRUPT_AFTER="prepared")
+        self.assertIn("MIGRATE_TEST_INTERRUPT_AFTER=prepared", self.output)
+        self.assertEqual(self.phase(), "prepared")
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "migration-report.md")))
+        self.assertIn("compose.override.yml", open(os.path.join(self.repo, ".migration-files")).read())
+        compose = [l for l in self.mutating_calls() if " compose " in f" {l} "]
+        self.assertTrue(all(re.search(r"\b(run|pull)\b", l) for l in compose), compose)
+
+    def test_existing_install_is_still_refused(self):
+        open(os.path.join(self.repo, "huly_v7.conf"), "w").write("HULY_VERSION=s0.7.432\n")
+        self.run_script("--yes", expect=1)
+        self.assertIn("already has an install", self.output)
+
+    def test_other_source_is_refused(self):
+        open(self.state, "w").write("HULY_DIR=/somewhere/else\nPROJECT=huly_v7\nPHASE=preparing\n")
+        self.run_script("--dry-run", expect=1)
+        self.assertIn("/somewhere/else", self.output)
 
 
 class NginxRoundTrip(unittest.TestCase):

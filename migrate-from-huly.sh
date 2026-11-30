@@ -93,7 +93,10 @@ HULY_DIR=$(cd "$HULY_DIR" && pwd -P)
 [ "$HULY_DIR" != "$(pwd -P)" ] || die "HULY_DIR must be the upstream Huly folder, not this one."
 
 # --------------------------------------------------------------------------- state
-# .migration-state: KEY=VALUE lines. PHASE is one of
+# .migration-state: KEY=VALUE lines. HULY_DIR and PROJECT bind the state to one source:
+# a later run must name the same Huly folder and resolve the same project. PHASE is one of
+#   preparing config being written here (set before the first file is copied); Huly
+#             untouched and running - a rerun redoes the preparation
 #   prepared  config written and validated here; Huly untouched and running
 #   stopped   Huly stopped and backed up, its containers removed; nothing runs
 #   started   started from this folder; waiting for it to become ready
@@ -116,6 +119,12 @@ test_interrupt() {
 PHASE=$(state_get PHASE)
 if [ -n "$PHASE" ] && [ "$(state_get HULY_DIR)" != "$HULY_DIR" ]; then
     die "A migration from $(state_get HULY_DIR) is in progress here ($STATE_FILE). Finish or roll it back first."
+fi
+# After the switch there is nothing left to plan: a dry run would only re-plan against a
+# Huly folder whose stack is gone, and the resume path below starts containers. Refuse it
+# before any Compose command runs.
+if [ "$DRY_RUN" = true ] && { [ "$PHASE" = stopped ] || [ "$PHASE" = started ]; }; then
+    die "A migration from $HULY_DIR is past the switch (phase: $PHASE, see $REPORT): Huly is stopped and backed up. There is nothing to dry-run; run without --dry-run to continue, or roll back as the report describes. Nothing was changed."
 fi
 if [ "$PHASE" = "done" ]; then
     green "Already migrated from $HULY_DIR (see $REPORT)."
@@ -152,7 +161,7 @@ write_report() {
         echo ""
         echo "## If the migration stopped"
         echo ""
-        echo "- **Before Huly was stopped** (phase \`prepared\`): Huly is still running and unchanged."
+        echo "- **Before Huly was stopped** (phases \`preparing\`/\`prepared\`): Huly is still running and unchanged."
         echo "  Fix the problem and run the same command again, or just leave it."
         echo "- **After Huly was stopped** (phases \`stopped\`/\`started\`): run the same command again to"
         echo "  continue - it picks up from \`.migration-state\` - or roll back as below."
@@ -237,6 +246,9 @@ else
     die "Cannot tell the Docker project: no containers started from $HULY_DIR and no DOCKER_NAME in its config. Pass --project=NAME."
 fi
 echo "  project: $PROJECT"
+if [ -n "$PHASE" ] && [ "$(state_get PROJECT)" != "$PROJECT" ]; then
+    die "The interrupted migration here was for project '$(state_get PROJECT)', but this run resolves '$PROJECT'. Pass --project=$(state_get PROJECT) to retry it, or roll it back first (see $REPORT)."
+fi
 VOLUMES=$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null | tr '\n' ' ' || true)
 echo "  volumes: ${VOLUMES:-none found}"
 
@@ -331,6 +343,12 @@ fi
 
 # --------------------------------------------------------------------------- 2. prepare
 blue "Writing config into $REPO (Huly keeps running)"
+# Recorded before the first file lands here, so a failure anywhere in preparation (a pull
+# error, an nginx rejection) leaves a state a rerun recognises instead of an "existing
+# install" it must refuse.
+state_set HULY_DIR "$HULY_DIR"
+state_set PROJECT "$PROJECT"
+state_set PHASE preparing
 # Files a previous, interrupted attempt wrote here are replaced, not merged with.
 if [ -f "$REPO/.migration-files" ]; then
     while IFS= read -r f; do rm -f "$REPO/$f"; done < "$REPO/.migration-files"
@@ -339,14 +357,16 @@ fi
 echo "huly_v7.conf" >> "$REPO/.migration-files"
 cp -a "$STAGE"/. "$REPO"/
 ln -sfn huly_v7.conf "$REPO/.env"
-state_set HULY_DIR "$HULY_DIR"
-state_set PROJECT "$PROJECT"
 ./setup.sh --no-start < /dev/null > "$WORK/setup.log" 2>&1 || { cat "$WORK/setup.log"; die "setup.sh failed (above). Huly is untouched."; }
 
 blue "Validating the generated config"
 docker compose config -q || die "The generated Compose config is invalid (above). Huly is untouched."
 echo "  compose: ok"
 blue "Pulling images (before anything is stopped)"
+# MIGRATE_TEST_FAIL_PULL / MIGRATE_TEST_SKIP_PULL: test hooks (a registry outage; no registry)
+if [ -n "${MIGRATE_TEST_FAIL_PULL:-}" ]; then
+    die "MIGRATE_TEST_FAIL_PULL: simulated pull failure (test). Huly is untouched; rerun when the registry is reachable."
+fi
 [ -n "${MIGRATE_TEST_SKIP_PULL:-}" ] || docker compose pull --ignore-buildable || die "Could not pull all images (above). Huly is untouched; rerun when the registry is reachable."
 
 # nginx -t needs the upstream host names to resolve; a one-off container on the project

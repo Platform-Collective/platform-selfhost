@@ -118,7 +118,7 @@ jobs:
             docker compose logs --no-color "$s" > "logs/$s.log" 2>&1 || true
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: fresh-install-${{ matrix.db }}-logs
@@ -228,7 +228,7 @@ jobs:
             docker compose logs --no-color "$s" > "logs/$s.log" 2>&1 || true
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && steps.v.outputs.from != ''
         with:
           name: upgrade-logs

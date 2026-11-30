@@ -31,7 +31,7 @@ updates:
       # Stay on the nginx stable branch (even minor); odd minors such as 1.31 are mainline.
       # Patch releases still arrive automatically; move to the next stable branch by hand.
       - dependency-name: "nginx"
-        update-types: ["version-update:semver-minor"]
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: "github-actions"
     directory: "/"

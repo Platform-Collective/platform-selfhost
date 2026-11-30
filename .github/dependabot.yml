@@ -13,6 +13,25 @@ updates:
     groups:
       proxy:
         patterns: ["nginx"]
+    # Stateful services: a major (or, for CockroachDB/Redpanda, feature-release) bump
+    # changes the on-disk format and needs a manual migration (pg_upgrade/dump-restore,
+    # ES 7.17 -> 8.19 -> 9.x with reindex, one-release-at-a-time Cockroach/Redpanda
+    # upgrades), and must match what the Huly platform supports. Those upgrades go through
+    # MIGRATION.md by hand; Dependabot only proposes the safe ones.
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "elasticsearch"
+        update-types: ["version-update:semver-major"]
+      # Tags look like latest-v24.2: every YY.N is a separate release with its own upgrade step.
+      - dependency-name: "cockroachdb/cockroach"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "docker.redpanda.com/redpandadata/redpanda"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # Stay on the nginx stable branch (even minor); odd minors such as 1.31 are mainline.
+      # Patch releases still arrive automatically; move to the next stable branch by hand.
+      - dependency-name: "nginx"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: "github-actions"
     directory: "/"

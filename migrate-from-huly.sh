@@ -473,8 +473,9 @@ deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
 
 blue "Waiting for services to become healthy (up to $WAIT_MINUTES min)"
 HEALTH=failed
-while [ "$(date +%s)" -lt "$deadline" ]; do
+while :; do   # always checked at least once (--wait=0: a single check)
     if ./healthcheck.sh >/dev/null 2>&1; then HEALTH=ok; break; fi
+    [ "$(date +%s)" -ge "$deadline" ] && break
     sleep 10
 done
 ./healthcheck.sh || true
@@ -535,14 +536,15 @@ while :; do
     MODEL=$(model_version)
     if [ -n "$MODEL" ]; then state_set MODEL_VERSION "$MODEL"; else MODEL=$(state_get MODEL_VERSION); fi
     if [ -z "$MODEL" ] && [ -n "$SOURCE_VERSION" ]; then
-        # Without it: every workspace active and none left at the Huly version.
+        # Without the target model version readiness cannot be decided: a workspace that is
+        # merely different from the Huly version may still be behind the target. This count
+        # is a diagnostic only; the migration stays in `started` until the version is known.
         if status=$(workspaces_status_fallback "$SOURCE_VERSION") && [ -n "$status" ]; then
             TOTAL=$(echo "$status" | cut -f1)
             NOT_READY=$(echo "$status" | cut -f2)
-            echo "  (model version not in the workspace logs) $((TOTAL - NOT_READY)) of $TOTAL workspaces active and past $SOURCE_VERSION"
-            if [ "$NOT_READY" = 0 ]; then READY=ok; MODEL="a version past $SOURCE_VERSION"; break; fi
-            READY=waiting_fallback
+            echo "  (target model version unavailable) $((TOTAL - NOT_READY)) of $TOTAL workspaces active and different from $SOURCE_VERSION"
         fi
+        READY=unknown_model
     fi
     if [ -n "$MODEL" ]; then
         if status=$(workspaces_status "$MODEL") && [ -n "$status" ]; then
@@ -569,9 +571,13 @@ done
                  done
                  echo "  A version newer than $MODEL means this release is older than the Huly data: use a newer release."
                  echo "  Otherwise watch \`docker compose logs -f workspace\` and rerun this script to check again." ;;
-        waiting_fallback)
-                 echo "- Workspaces: **$NOT_READY of $TOTAL** still at the Huly version $SOURCE_VERSION or not active after $WAIT_MINUTES min"
-                 echo "  (the workspace service's model version was not found in its logs). Watch \`docker compose logs -f workspace\`." ;;
+        unknown_model)
+                 echo "- Workspaces: **not confirmed** - the target model version is unknown (the workspace service"
+                 echo "  logs it when it starts, and that line was not found)."
+                 if [ -n "$TOTAL" ]; then
+                     echo "  For reference only: $((TOTAL - NOT_READY)) of $TOTAL workspaces are active and no longer at $SOURCE_VERSION."
+                 fi
+                 echo "  Run \`docker compose restart workspace\`, then this script again to check." ;;
         *)       echo "- Workspaces: **could not be checked** (model version or account database not readable yet)" ;;
     esac
 } > "$WORK/verify.md"

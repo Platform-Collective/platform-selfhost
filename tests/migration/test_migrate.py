@@ -326,6 +326,24 @@ DOCKER_SHIM = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$DOCKER_LOG"
 if [[ " $* " == *" compose "* ]]; then
     case " $* " in *" run "*|*" pull "*) exit 0 ;; esac
+    if [ -n "${FAKE_STACK:-}" ]; then
+        # a running stack, for the start and verify steps
+        case " $* " in
+            *" up "*) exit 0 ;;
+            *" ps -aq "*) echo cid; exit 0 ;;
+            *" logs workspace"*) printf '%s\\n' "${FAKE_WORKSPACE_LOG:-}"; exit 0 ;;
+            *" exec -T cockroach "*) printf 'count\\tcount\\n%s\\n' "$FAKE_SQL"; exit 0 ;;
+        esac
+    fi
+fi
+if [ -n "${FAKE_STACK:-}" ] && [ "$1" = inspect ]; then
+    case "$*" in
+        *State.Status*) echo running ;;
+        *Health*) echo healthy ;;
+        *ExitCode*) echo 0 ;;
+        *) echo unless-stopped ;;
+    esac
+    exit 0
 fi
 exec REAL_DOCKER "$@"
 """
@@ -342,6 +360,9 @@ class RetryPaths(MigrationFixture):
         shim = os.path.join(self.bin, "docker")
         open(shim, "w").write(DOCKER_SHIM.replace("REAL_DOCKER", shutil.which("docker")))
         os.chmod(shim, 0o755)
+        curl = os.path.join(self.bin, "curl")  # healthcheck.sh probes the front page
+        open(curl, "w").write("#!/bin/sh\nprintf 200\n")
+        os.chmod(curl, 0o755)
         self.log = os.path.join(self.tmp, "docker.log")
         self.state = os.path.join(self.repo, ".migration-state")
 
@@ -421,6 +442,54 @@ class RetryPaths(MigrationFixture):
         self.assertEqual(open(os.path.join(self.repo, ".migration-orig", ".huly.nginx")).read(), pristine_nginx)
         compose = [l for l in self.mutating_calls() if " compose " in f" {l} "]
         self.assertTrue(all(re.search(r"\b(run|pull)\b", l) for l in compose), compose)
+
+    # ------------------------------------------------------------- verify step
+    WORKSPACE_LOG = ("Starting workspace service in region: DEFAULT for operation: all "
+                     "for version: 0.7.427 with brandings: {}")
+
+    def started(self):
+        """A migration that got as far as `started`, then is run again (resume)."""
+        self.run_script("--yes", expect=1, MIGRATE_TEST_INTERRUPT_AFTER="prepared")
+        text = open(self.state).read().replace("PHASE=prepared", "PHASE=started")
+        open(self.state, "w").write(text)
+
+    def verify(self, expect, log="", sql="1\t0"):
+        self.run_script("--yes", "--wait=0", expect=expect,
+                        FAKE_STACK="1", FAKE_WORKSPACE_LOG=log, FAKE_SQL=sql)
+
+    def test_ready_when_workspaces_match_the_target_model(self):
+        self.started()
+        self.verify(0, log=self.WORKSPACE_LOG)
+        self.assertEqual(self.phase(), "done")
+        self.assertIn("MODEL_VERSION=0.7.427", open(self.state).read())
+
+    def test_model_version_is_remembered(self):
+        self.started()
+        self.verify(1, log=self.WORKSPACE_LOG, sql="1\t1")   # seen, but not ready yet
+        self.assertEqual(self.phase(), "started")
+        self.verify(0, log="")                                # logs gone: the state has it
+        self.assertEqual(self.phase(), "done")
+
+    def test_unknown_target_model_keeps_started(self):
+        # every workspace is active and off the Huly version, but without the target model
+        # version nothing says they reached it
+        self.started()
+        self.verify(1, log="", sql="1\t0")
+        self.assertEqual(self.phase(), "started")
+        self.assertNotIn("MODEL_VERSION", open(self.state).read())
+        report = open(os.path.join(self.repo, "migration-report.md")).read()
+        self.assertIn("target model version is unknown", report)
+        self.assertIn("docker compose restart workspace", report)
+        # and a rerun checks again instead of exiting as already done
+        self.verify(0, log=self.WORKSPACE_LOG)
+        self.assertEqual(self.phase(), "done")
+
+    def test_unhealthy_services_keep_started(self):
+        self.started()
+        open(os.path.join(self.bin, "curl"), "w").write("#!/bin/sh\nprintf 502\n")
+        self.verify(1, log=self.WORKSPACE_LOG)
+        self.assertEqual(self.phase(), "started")
+        self.assertIn("not healthy", open(os.path.join(self.repo, "migration-report.md")).read())
 
     def test_existing_install_is_still_refused(self):
         open(os.path.join(self.repo, "huly_v7.conf"), "w").write("HULY_VERSION=s0.7.432\n")

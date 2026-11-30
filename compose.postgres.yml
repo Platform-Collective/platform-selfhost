@@ -10,7 +10,7 @@
 
 services:
   postgres:
-    image: postgres:18
+    image: postgres:19
     environment:
       - POSTGRES_DB=${PG_DATABASE}
       - POSTGRES_USER=${PG_USERNAME}

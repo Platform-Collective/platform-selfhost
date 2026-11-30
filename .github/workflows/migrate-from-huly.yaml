@@ -201,8 +201,10 @@ jobs:
           cp new/restore.sh huly/
           (cd huly && ./restore.sh "$backup" --yes)
           docker compose --project-directory huly ps --format '{{.Image}}' | grep -q '^hardcoreeng/transactor'
-          cp new/tests/.smoke-state huly/tests/
+          # huly/tests/.smoke-state is still the user created before the migration (the
+          # "new users" step overwrote the copy in new/, with a user the backup cannot have)
           huly/tests/smoke.sh --verify
+          curl -fsS -o /dev/null "$HULY_URL/_mailpit/"
 
       - name: Report failure
         if: failure()

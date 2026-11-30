@@ -22,7 +22,7 @@ jobs:
     name: Lint & Template
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: azure/setup-helm@v4
       - run: helm lint ${{ env.CHART_PATH }}
       - run: helm template huly ${{ env.CHART_PATH }} --set domain=ci.example.com
@@ -33,7 +33,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: azure/setup-helm@v4
 
       - name: Extract chart version

@@ -72,7 +72,7 @@ jobs:
       - name: API smoke test
         run: tests/smoke.sh
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -173,7 +173,7 @@ jobs:
           sed -i "s/^HULY_VERSION=.*/HULY_VERSION=${{ steps.v.outputs.from }}/" .template.huly.conf
           ./setup.sh --quick < /dev/null
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: steps.v.outputs.from != ''
         with:
           node-version: 22

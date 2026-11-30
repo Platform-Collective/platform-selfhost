@@ -238,6 +238,37 @@ class MigrationTest(unittest.TestCase):
         self.migrate(expect=1)
         self.assertIn("v0.6", self.output)
 
+    def test_project_name_missing(self):
+        self.edit("huly_v7.conf", "DOCKER_NAME=huly_v7\n", "")
+        self.migrate(expect=1)
+        self.assertIn("--project=NAME", self.output)
+        self.migrate("--project=old_huly")
+        self.assertIn("DOCKER_NAME=old_huly", self.staged("huly_v7.conf"))
+        self.assertIn("project `old_huly` is kept", self.plan())
+
+    def test_other_source_version_is_flagged(self):
+        self.edit("huly_v7.conf", "HULY_VERSION=v0.7.426", "HULY_VERSION=v0.7.353")
+        self.migrate()
+        checks = self.plan().split("## Check before migrating")[1].split("\n## ")[0]
+        self.assertIn("v0.7.353", checks)
+
+    def test_pristine_has_nothing_to_check(self):
+        self.migrate()
+        self.assertNotIn("## Check before migrating", self.plan())
+
+    def test_env_file_build_and_variable_paths(self):
+        open(os.path.join(self.huly, "sidecar.env"), "w").write("A=1\n")
+        self.edit("compose.yml", "  rekoni:\n",
+                  "  sidecar:\n    build: ./sidecar\n    env_file: ./sidecar.env\n    volumes:\n"
+                  "      - ${SIDECAR_DATA:-./sidecar-data}:/data\n  rekoni:\n")
+        self.migrate()
+        self.assertEqual(self.staged("sidecar.env"), "A=1\n")
+        svc = self.effective_compose()["services"]["sidecar"]
+        self.assertEqual(svc["build"]["context"], os.path.join(self.huly, "sidecar"))
+        checks = self.plan().split("## Check before migrating")[1].split("\n## ")[0]
+        self.assertIn("SIDECAR_DATA", checks)
+        self.assertIn("built from", checks)
+
 
 class NginxRoundTrip(unittest.TestCase):
     """Without changes, parse + render must give back the same config (whitespace aside),

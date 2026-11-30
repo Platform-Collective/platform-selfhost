@@ -12,7 +12,8 @@
 # are rebuilt automatically and are not required to restore. Use --full to include
 # them.
 #
-# Usage: ./backup.sh [--output=DIR] [--keep=N] [--full] [--offsite] [--help]
+# Usage: ./backup.sh [--output=DIR] [--keep=N] [--full] [--offsite] [--require=LIST]
+#                    [--dest-file=FILE] [--no-restart] [--help]
 
 set -euo pipefail
 
@@ -22,6 +23,9 @@ OUTPUT_DIR="./backups"
 KEEP=0
 FULL=false
 OFFSITE=false
+REQUIRE=""
+DEST_FILE=""
+NO_RESTART=false
 
 for arg in "$@"; do
     case $arg in
@@ -29,6 +33,9 @@ for arg in "$@"; do
         --keep=*)   KEEP="${arg#*=}" ;;
         --full)     FULL=true ;;
         --offsite)  OFFSITE=true ;;
+        --require=*)   REQUIRE="${arg#*=}" ;;
+        --dest-file=*) DEST_FILE="${arg#*=}" ;;
+        --no-restart)  NO_RESTART=true ;;
         --help)
             echo "Usage: $0 [OPTIONS]"
             echo "Options:"
@@ -36,6 +43,10 @@ for arg in "$@"; do
             echo "  --keep=N      Keep only the N most recent backups (default: keep all)"
             echo "  --full        Also back up the search index (elastic) and event log (redpanda)"
             echo "  --offsite     After the local backup, upload it to S3-compatible storage (see backup-offsite.env.example)"
+            echo "  --require=LIST  Fail (before stopping anything) unless these are found, and fail unless"
+            echo "                their archives read back: comma-separated db, files, elastic, redpanda"
+            echo "  --dest-file=FILE  On success, write the backup directory's absolute path to FILE"
+            echo "  --no-restart  Leave the stack stopped afterwards (for a switch to another install)"
             echo "  --help        Show this help message"
             exit 0
             ;;
@@ -60,7 +71,7 @@ fi
 # failed backup can never leave the deployment stopped.
 STOPPED=false
 restart_stack() {
-    if [ "$STOPPED" = true ]; then
+    if [ "$STOPPED" = true ] && [ "$NO_RESTART" = false ]; then
         echo "Ensuring the stack is running again..."
         $COMPOSE start || echo -e "\033[31mWARNING: could not restart the stack - check 'docker compose ps'.\033[0m"
         STOPPED=false
@@ -120,6 +131,34 @@ MONGO_SRC=$(mount_source mongodb /data/db)
 ELASTIC_SRC=$(mount_source elastic /usr/share/elasticsearch/data)
 REDPANDA_SRC=$(mount_source redpanda /var/lib/redpanda/data)
 
+# --require: a backup without these is useless to the caller, so refuse before
+# stopping anything. Archives that are required are read back after writing.
+REQUIRED_ARCHIVES=()
+missing=()
+require_src() {
+    # $1 = resolved source, $2 = archive name, $3 = label
+    if [ -n "$1" ]; then REQUIRED_ARCHIVES+=("$2"); else missing+=("$3"); fi
+}
+IFS=',' read -r -a required <<< "$REQUIRE"
+for r in "${required[@]}"; do
+    case $r in
+        db)
+            if [ -n "$CR_SRC" ]; then REQUIRED_ARCHIVES+=(cockroach.tar.gz)
+            elif [ -n "$PG_SRC" ]; then REQUIRED_ARCHIVES+=(postgres.tar.gz)
+            else missing+=("database (cockroach or postgres)"); fi ;;
+        files)    require_src "$FILES_SRC" files.tar.gz "file store (minio)" ;;
+        elastic)  require_src "$ELASTIC_SRC" elastic.tar.gz "search index (elastic)" ;;
+        redpanda) require_src "$REDPANDA_SRC" redpanda.tar.gz "event log (redpanda)" ;;
+        "") ;;
+        *) echo "Unknown --require item: $r" >&2; rm -rf "$DEST"; exit 1 ;;
+    esac
+done
+if [ ${#missing[@]} -gt 0 ]; then
+    echo -e "\033[1;31mRequired data not found: ${missing[*]}. Nothing was stopped.\033[0m" >&2
+    rm -rf "$DEST"
+    exit 1
+fi
+
 echo "Stopping stack for a consistent snapshot..."
 $COMPOSE stop
 STOPPED=true
@@ -136,6 +175,14 @@ if [ "$FULL" = true ]; then
     archive "$ELASTIC_SRC" elastic.tar.gz "Elasticsearch index"
     archive "$REDPANDA_SRC" redpanda.tar.gz "Redpanda log"
 fi
+
+for a in "${REQUIRED_ARCHIVES[@]}"; do
+    echo "  - verifying $a"
+    if ! docker run --rm -v "$DEST_ABS":/backup:ro alpine tar tzf "/backup/$a" >/dev/null; then
+        echo -e "\033[1;31m$a cannot be read back; the backup is not usable.\033[0m" >&2
+        exit 1
+    fi
+done
 
 # Bring the stack back up as soon as the volumes are archived; the rest of the work
 # (copying config, manifest, pruning) does not need the stack stopped.
@@ -201,5 +248,6 @@ if [ "$OFFSITE" = true ]; then
     fi
 fi
 
+[ -n "$DEST_FILE" ] && echo "$DEST_ABS" > "$DEST_FILE"
 echo -e "\033[1;32mBackup complete: $DEST\033[0m"
 du -sh "$DEST" | awk '{print "Total size: " $1}'

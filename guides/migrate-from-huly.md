@@ -26,6 +26,39 @@ cd platform-selfhost
 
 Run it in a fresh checkout. The Huly folder is never modified.
 
+## How it runs
+
+Huly keeps running until everything that can fail early has been checked:
+
+1. **Plan.** Works out what to carry over and prints it. `--dry-run` stops here. Anything the
+   script cannot verify is listed under **Check before migrating**: a source version other
+   than v0.7.426, volume sources built from variables, build contexts and env files.
+2. **Prepare.** Writes the config here and validates it (`docker compose config`, then
+   `nginx -t` on the merged `.huly.nginx`). Pulls every image and writes
+   `migration-report.md` with the recovery steps. Huly is still untouched.
+3. **Switch.** Stops Huly and takes a **full** backup: database, file store, search index and
+   event log. Both the database and file store archives are required and read back. Then it
+   removes the Huly containers; the volumes stay. If anything fails before the containers
+   are removed, Huly is started again, including after Ctrl-C.
+4. **Start.** Starts the stack from this folder.
+5. **Verify.** Checks two things and reports them separately:
+   - **services**: `healthcheck.sh` passes;
+   - **workspaces**: every workspace is upgraded to the model version of the new workspace
+     service and is active.
+
+   The script exits 0 only when both pass.
+
+Progress is kept in `.migration-state`. If the run stops after the switch, run the same
+command again: it continues from where it stopped. Or roll back as below.
+
+### Which Docker project
+
+The data lives in the volumes of the Docker Compose project the Huly stack runs as. The
+script takes the project name from the containers started from the Huly folder. If no
+containers are found, it uses `DOCKER_NAME` from the Huly config. It stops instead of
+guessing if the containers and the config disagree, or if neither gives a name. Then
+pass `--project=NAME`. The project and its volumes are shown before you confirm.
+
 ## What is carried over
 
 Your changes are worked out against the pristine upstream files (`migration/huly-v0.7.426`).
@@ -55,12 +88,16 @@ the script stops and lists the conflicts. Rerun it with one of these options:
 ## Rolling back
 
 The database schema is upgraded on first start, so rolling back needs the backup. The
-backup is taken right before the switch and restored from the Huly folder.
-`migration-report.md` has the exact commands:
+backup is taken while the stack is stopped, right before the switch. It holds the
+database, the file store, the search index (Elasticsearch) and the event log (Redpanda)
+from the same moment. Restoring it returns all four together, and the index matches the
+data without a rebuild. It is restored from the Huly folder, with the Huly images and
+config. `migration-report.md` has the exact commands:
 
 ```bash
 cd platform-selfhost && docker compose down
 cp restore.sh /path/to/huly-selfhost/ && cd /path/to/huly-selfhost && ./restore.sh <backup> --yes
+rm /path/to/platform-selfhost/.migration-state
 ```
 
 ## Options
@@ -69,7 +106,9 @@ cp restore.sh /path/to/huly-selfhost/ && cd /path/to/huly-selfhost && ./restore.
 |---|---|
 | `--dry-run` | Only print the plan and stage the files in `.migration/stage` |
 | `--yes` | Do not ask for confirmation |
-| `--skip-backup` | Do not run `backup.sh` first (then you have no rollback) |
+| `--project=NAME` | Docker project of the Huly stack, when it cannot be determined (see above) |
+| `--skip-backup` | Do not back up first (then you have no rollback) |
+| `--wait=MINUTES` | How long to wait for services and workspaces (default 20) |
 | `--on-conflict=stop\|ours\|theirs` | See [Conflicts](#conflicts) |
 
 ## Testing
@@ -78,5 +117,7 @@ CI (`.github/workflows/migrate-from-huly.yaml`) runs three kinds of checks:
 
 - the planner tests in `tests/migration`;
 - a check that every upstream image has a published counterpart;
-- an end-to-end run: upstream Huly is installed with typical changes, data is created and
-  migrated, the data is checked, and the install is rolled back to Huly.
+- an end-to-end run. Upstream Huly is installed with typical changes and data is created.
+  The run checks that a migration interrupted before the switch leaves Huly running, and
+  that one interrupted mid-switch can be continued. It then opens the existing workspace
+  in a browser, checks the carried-over changes, and rolls back to Huly from the backup.

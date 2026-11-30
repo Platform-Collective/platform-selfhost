@@ -78,6 +78,11 @@ if ! command -v nginx >/dev/null 2>&1; then
     exit 0
 fi
 
+if [ -n "${NGINX_NO_RELOAD:-}" ]; then
+    echo "Not reloading host nginx (setup.sh --no-start)."
+    exit 0
+fi
+
 read -p "Do you want to run 'nginx -s reload' now to load your updated platform config? (Y/n): " RUN_NGINX
 case "${RUN_NGINX:-Y}" in  
     [Yy]* )

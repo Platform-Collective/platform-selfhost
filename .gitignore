@@ -24,6 +24,8 @@ logs/
 
 # migrate-from-huly.sh
 .migration/
+.migration-state
+.migration-files
 migration-report.md
 .huly.nginx.huly-orig
 __pycache__/

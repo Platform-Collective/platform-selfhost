@@ -32,6 +32,11 @@ class Report:
         self.sections: Dict[str, List[str]] = {}
         self.conflicts: List[str] = []
         self.errors: List[str] = []
+        self.checks: List[str] = []
+
+    def check(self, line: str) -> None:
+        """Something the planner could not verify: the user has to confirm it."""
+        self.checks.append(line)
 
     def add(self, section: str, line: str) -> None:
         self.sections.setdefault(section, []).append(line)
@@ -55,6 +60,10 @@ class Report:
                 "or `--on-conflict=theirs` (keep your value), or edit the files after migration.",
                 "",
             ] + [f"- {c}" for c in self.conflicts] + [""]
+        if self.checks:
+            out += ["## Check before migrating", "",
+                    "These could not be verified automatically; make sure they are right before you continue.",
+                    ""] + [f"- {c}" for c in self.checks] + [""]
         for title, lines in self.sections.items():
             out += [f"## {title}", ""] + [f"- {line}" for line in lines] + [""]
         return "\n".join(out)
@@ -115,6 +124,7 @@ UPSTREAM_DEFAULTS = {"TITLE": "Huly"}
 DROPPED = {
     "HULY_PULSE_VERSION": "hulypulse is released together with the platform here, its tag follows HULY_VERSION",
 }
+BASE_VERSION = "v0.7.426"
 SECRETS = [  # (conf key, secret file)
     ("SECRET", ".huly.secret"),
     ("CR_USER_PASSWORD", ".cr.secret"),
@@ -155,9 +165,20 @@ def plan_config(args: argparse.Namespace, rep: Report) -> Dict[str, str]:
         else:
             custom[key] = value
 
-    carried.setdefault("DOCKER_NAME", "huly")  # upstream compose default when unset
-    rep.add("Data volumes", f"`DOCKER_NAME={carried['DOCKER_NAME']}` is kept: the Docker project and its "
-            f"named volumes (`{carried['DOCKER_NAME']}_cr_data`, `{carried['DOCKER_NAME']}_files`, ...) are reused in place")
+    # The project name was resolved by the shell script (from the running containers, the
+    # config or --project); it is what the named volumes are prefixed with.
+    if conf.get("DOCKER_NAME") and conf["DOCKER_NAME"] != args.project:
+        rep.add("Data volumes", f"`DOCKER_NAME` in the config is `{conf['DOCKER_NAME']}`, but the containers run as "
+                f"project `{args.project}`: using `{args.project}`")
+    carried["DOCKER_NAME"] = args.project
+    rep.add("Data volumes", f"Docker project `{args.project}` is kept: its named volumes "
+            f"(`{args.project}_cr_data`, `{args.project}_files`, ...) are reused in place")
+
+    version = conf.get("HULY_VERSION", "")
+    if version != BASE_VERSION:
+        rep.check(f"The Huly config says `HULY_VERSION={version or '<not set>'}`, but your changes are worked out "
+                  f"against upstream `{BASE_VERSION}`. Anything upstream changed between the two versions shows up "
+                  "below as if you had changed it: review the Services and nginx sections.")
     for key in sorted(carried):
         if key not in ("DB_TYPE", "DOCKER_NAME") and not key.startswith("VOLUME_"):
             rep.add("Configuration", f"`{key}` carried over")
@@ -385,9 +406,7 @@ def service_delta(name: str, b: Dict[str, Any], u: Dict[str, Any], o: Dict[str, 
             continue
 
         def take() -> None:
-            v = value
-            if key == "volumes":
-                v = rewrite_volume_list(v, args, rep, copies, name)
+            v = rewrite_paths(key, value, args, rep, copies, name)
             delta[key] = v if not isinstance(v, (list, dict)) else Override(v)
 
         if state == "theirs":
@@ -410,7 +429,7 @@ def added_by_both(name: str, u: Dict[str, Any], o: Dict[str, Any], args: argpars
                 f"plus your environment {', '.join('`%s`' % k for k in extra)}")
     for key, value in u.items():
         if key not in o and key != "environment":
-            delta[key] = rewrite_volume_list(value, args, rep, copies, name) if key == "volumes" else value
+            delta[key] = rewrite_paths(key, value, args, rep, copies, name)
             rep.add("Services", f"`{name}`: your `{key}` added")
     differing = [k for k in o_env if k in u_env and u_env[k] != o_env[k]]
     if differing:
@@ -463,9 +482,56 @@ def short(value: Any) -> str:
 
 def rewrite_binds(svc: Dict[str, Any], args: argparse.Namespace, rep: Report,
                   copies: List[Tuple[str, str]], name: str) -> Dict[str, Any]:
-    if "volumes" in svc:
-        svc["volumes"] = rewrite_volume_list(svc["volumes"], args, rep, copies, name)
+    for key in ("volumes", "env_file", "build"):
+        if key in svc:
+            svc[key] = rewrite_paths(key, svc[key], args, rep, copies, name)
     return svc
+
+
+def rewrite_paths(key: str, value: Any, args: argparse.Namespace, rep: Report,
+                  copies: List[Tuple[str, str]], name: str) -> Any:
+    if key == "volumes":
+        return rewrite_volume_list(value, args, rep, copies, name)
+    if key == "env_file":
+        out = []
+        for item in value:
+            item = dict(item) if isinstance(item, dict) else {"path": item}
+            path = item.get("path", "")
+            if "$" in path:
+                rep.check(f"`{name}`: env_file `{path}` uses a variable; make sure it resolves from this folder")
+            elif not os.path.isabs(path):
+                item["path"] = carry_file(path, args, rep, copies, name, "env_file")
+            out.append(item)
+        return out
+    if key == "build":
+        build = dict(value) if isinstance(value, dict) else {"context": value}
+        ctx = build.get("context", "")
+        if "$" in ctx:
+            rep.check(f"`{name}`: build context `{ctx}` uses a variable; make sure it resolves from this folder")
+        elif ctx and not os.path.isabs(ctx) and "://" not in ctx:
+            build["context"] = os.path.normpath(os.path.join(args.huly_dir, ctx))
+            rep.check(f"`{name}`: built from `{build['context']}` (inside the Huly folder); "
+                      "copy the build context here if you will remove that folder")
+        return build
+    return value
+
+
+def carry_file(path: str, args: argparse.Namespace, rep: Report, copies: List[Tuple[str, str]],
+               name: str, what: str) -> str:
+    """A relative file path from the Huly folder: copy the file here when it lives inside that
+    folder (configs, env files), otherwise point at it by absolute path."""
+    abs_src = os.path.normpath(os.path.join(args.huly_dir, path))
+    rel = os.path.relpath(abs_src, args.huly_dir)
+    if os.path.isfile(abs_src) and not rel.startswith(".."):
+        if not os.path.exists(os.path.join(args.repo, rel)):
+            copies.append((abs_src, rel))
+            rep.add("Files", f"`{name}`: {what} `{rel}` copied from the Huly folder")
+        else:
+            rep.check(f"`{name}`: {what} `{rel}` already exists here and is used as is; compare it with the Huly copy")
+        return "./" + rel
+    if not os.path.exists(abs_src):
+        rep.check(f"`{name}`: {what} `{path}` does not exist in the Huly folder")
+    return abs_src
 
 
 def rewrite_volume_list(volumes: List[Any], args: argparse.Namespace, rep: Report,
@@ -474,6 +540,10 @@ def rewrite_volume_list(volumes: List[Any], args: argparse.Namespace, rep: Repor
     next to compose.yml here; directories (data) are referenced at their old location."""
     out = []
     for vol in volumes:
+        src = vol.get("source", "") if isinstance(vol, dict) else ""
+        if "$" in src:
+            rep.check(f"`{name}`: volume source `{src}` uses a variable; make sure it resolves to the same "
+                      "path from this folder (relative paths now resolve here, not in the Huly folder)")
         if isinstance(vol, dict) and vol.get("type") == "bind":
             src = vol.get("source", "")
             if src and not os.path.isabs(src) and "$" not in src and not src.startswith("~"):

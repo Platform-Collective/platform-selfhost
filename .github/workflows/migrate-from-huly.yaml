@@ -146,10 +146,25 @@ jobs:
           snapshot new | diff /tmp/new.before -
           docker compose --project-directory huly ps --format '{{.Image}}' | grep -q '^hardcoreeng/'
 
-      - name: Migrate
+      - name: Interrupted before the switch leaves Huly running
+        run: |
+          if MIGRATE_TEST_INTERRUPT_AFTER=prepared new/migrate-from-huly.sh "$PWD/huly" --yes; then exit 1; fi
+          grep -qx 'PHASE=prepared' new/.migration-state
+          docker compose --project-directory huly ps --status running --format '{{.Image}}' | grep -q '^hardcoreeng/transactor'
+          curl -fsS -o /dev/null "$HULY_URL/_mailpit/"
+
+      - name: Interrupted switch, then continued
         run: |
           cp huly/tests/.smoke-state huly/tests/.smoke-ui-state new/tests/
+          # stops after Huly is backed up and removed, before the new stack starts
+          if MIGRATE_TEST_INTERRUPT_AFTER=stopped new/migrate-from-huly.sh "$PWD/huly" --yes; then exit 1; fi
+          grep -qx 'PHASE=stopped' new/.migration-state
+          [ -z "$(docker ps -q --filter label=com.docker.compose.project=huly_v7)" ]
+          grep -q 'Rolling back to Huly' new/migration-report.md
+          # running it again continues from .migration-state; it exits 0 only when services
+          # are healthy and every workspace is upgraded and active
           new/migrate-from-huly.sh "$PWD/huly" --yes
+          grep -qx 'PHASE=done' new/.migration-state
           cat new/migration-report.md
 
       - name: Data survived
@@ -180,7 +195,8 @@ jobs:
       - name: Roll back to Huly from the backup
         run: |
           # the way migration-report.md tells users to
-          backup=$(find "$PWD/new/backups" -maxdepth 1 -type d -name 'huly-backup-*' | sort | tail -1)
+          backup=$(sed -n 's/^BACKUP_DIR=//p' new/.migration-state)
+          for a in cockroach files elastic redpanda; do [ -s "$backup/$a.tar.gz" ]; done
           (cd new && docker compose down)
           cp new/restore.sh huly/
           (cd huly && ./restore.sh "$backup" --yes)

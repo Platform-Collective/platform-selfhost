@@ -5,6 +5,7 @@ CONFIG_FILE="huly_v7.conf"
 RESET_VOLUMES=false
 SECRET=false
 QUICK=false
+NO_START=false
 DB_ARG=""
 
 while [ $# -gt 0 ]; do
@@ -17,6 +18,9 @@ while [ $# -gt 0 ]; do
             ;;
         --quick)
             QUICK=true
+            ;;
+        --no-start)
+            NO_START=true
             ;;
         --db=*)
             DB_ARG="${1#--db=}"
@@ -31,6 +35,7 @@ while [ $# -gt 0 ]; do
             echo "  --secret         Generate a new secret key"
             echo "  --reset-volumes  Reset all volume paths to default Docker named volumes"
             echo "  --quick          Quick setup with defaults (localhost:8087, no SSL, auto-start)"
+            echo "  --no-start       Only write the config: do not start the stack or reload host nginx"
             echo "  --db TYPE        Database for a new install: 'cockroach' (default) or 'postgres'."
             echo "                   An existing install keeps its database; switching does not migrate data."
             echo "  --help           Show this help message"
@@ -363,7 +368,9 @@ compose_failed() {
     exit 1
 }
 
-if [ "$QUICK" == true ]; then
+if [ "$NO_START" == true ]; then
+    echo "Not starting (--no-start). Run 'docker compose up -d' to start the platform."
+elif [ "$QUICK" == true ]; then
     echo -e "\033[1;32mRunning 'docker compose up -d' now...\033[0m"
     docker compose up -d || compose_failed
 else
@@ -380,7 +387,11 @@ else
 fi
 
 echo -e "\033[1;32mSetup is complete!\n Generating nginx.conf...\033[0m"
-./nginx.sh
+if [ "$NO_START" == true ]; then
+    NGINX_NO_RELOAD=1 ./nginx.sh
+else
+    ./nginx.sh
+fi
 
 if [ "$QUICK" == true ]; then
     echo ""

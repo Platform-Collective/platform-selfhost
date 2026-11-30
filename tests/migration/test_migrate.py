@@ -146,7 +146,10 @@ class MigrationTest(MigrationFixture):
         self.assertNotIn("front:", override)
         for name, s in svc.items():
             self.assertFalse(s.get("image", "").startswith("hardcoreeng/"), name)
-        self.assertIn("SMTP_PASSWORD=mailpit-accepts-anything", self.staged("custom.conf"))
+        custom = self.staged("custom.conf")
+        self.assertIn("SMTP_PASSWORD=mailpit-accepts-anything", custom)
+        self.assertIn("MAIL_DISPLAY_NAME='Acme Mail $team'", custom)
+        self.assertEqual(self.staged("mailpit-extra.conf"), "carried-over-config\n")
 
         nginx = self.staged(".huly.nginx")
         self.assertIn("client_max_body_size 1G;", nginx)
@@ -239,6 +242,48 @@ class MigrationTest(MigrationFixture):
         os.rename(os.path.join(self.huly, "huly_v7.conf"), os.path.join(self.huly, "huly.conf"))
         self.migrate(expect=1)
         self.assertIn("v0.6", self.output)
+
+    def test_custom_conf_is_quoted_for_bash_and_compose(self):
+        with open(os.path.join(self.huly, "huly_v7.conf"), "a") as f:
+            f.write("SPACED=hello world\nDOLLAR=a$b\nLITERAL='x$y'\nSUBST=$(touch pwned)\n")
+        self.migrate()
+        custom_path = os.path.join(self.repo, ".migration", "stage", "custom.conf")
+        # setup.sh sources it
+        r = subprocess.run(["bash", "-c", f'set -e; source "{custom_path}"; printf "%s|%s|%s|%s" '
+                            '"$SPACED" "$DOLLAR" "$LITERAL" "$SUBST"'],
+                           capture_output=True, text=True, cwd=self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "hello world|a$b|x$y|$(touch pwned)")
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "pwned")))
+        # Compose reads it as an env file
+        compose = os.path.join(self.tmp, "c.yml")
+        open(compose, "w").write("services:\n  x:\n    image: alpine\n    environment:\n"
+                                 "      - SPACED=${SPACED}\n      - DOLLAR=${DOLLAR}\n      - LITERAL=${LITERAL}\n")
+        r = subprocess.run(["docker", "compose", "-f", compose, "--env-file", custom_path, "-p", "q",
+                            "config", "--format", "json"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        env = huly_migrate.env_to_dict(json.loads(r.stdout)["services"]["x"]["environment"])
+        # `config` writes a literal '$' as '$$' so its output stays literal too
+        values = tuple(env[k].replace("$$", "$") for k in ("SPACED", "DOLLAR", "LITERAL"))
+        self.assertEqual(values, ("hello world", "a$b", "x$y"))
+        checks = self.plan().split("## Check before migrating")[1].split("\n## ")[0]
+        self.assertIn("`DOLLAR`", checks)
+        self.assertNotIn("`LITERAL`", checks, "a single-quoted value was literal already")
+
+    def test_repeatable_nginx_directives(self):
+        self.edit(".huly.nginx", "location /_rekoni {",
+                  "location /_rekoni {\n        proxy_hide_header X-One;\n        proxy_hide_header X-Two;")
+        self.migrate()
+        nginx = self.staged(".huly.nginx")
+        self.assertIn("proxy_hide_header X-One;", nginx)
+        self.assertIn("proxy_hide_header X-Two;", nginx)
+
+    def test_own_image_is_flagged(self):
+        self.edit("compose.yml", "hardcoreeng/front:${HULY_VERSION}", "myreg/front:patched")
+        self.migrate()
+        checks = self.plan().split("## Check before migrating")[1].split("\n## ")[0]
+        self.assertIn("myreg/front:patched", checks)
+        self.assertEqual(self.effective_compose()["services"]["front"]["image"], "myreg/front:patched")
 
     def test_project_name_missing(self):
         self.edit("huly_v7.conf", "DOCKER_NAME=huly_v7\n", "")
@@ -346,8 +391,13 @@ class RetryPaths(MigrationFixture):
             self.assertEqual(self.mutating_calls(), [], phase)
 
     def test_retry_after_failed_pull(self):
+        open(os.path.join(self.huly, "nginx.conf"), "w").write(
+            open(os.path.join(self.repo, ".template.nginx.conf")).read())
         customize_huly.main(self.huly)
+        pristine_nginx = open(os.path.join(self.repo, ".huly.nginx")).read()
         self.run_script("--yes", expect=1, MIGRATE_TEST_FAIL_PULL="1")
+        merged_nginx = open(os.path.join(self.repo, ".huly.nginx")).read()
+        self.assertNotEqual(merged_nginx, pristine_nginx)
         self.assertEqual(self.phase(), "preparing")
         self.assertTrue(os.path.exists(os.path.join(self.repo, "huly_v7.conf")))
         self.assertEqual(self.mutating_calls(), [], "nothing may run before the pull succeeds")
@@ -363,6 +413,12 @@ class RetryPaths(MigrationFixture):
         self.assertEqual(self.phase(), "prepared")
         self.assertTrue(os.path.exists(os.path.join(self.repo, "migration-report.md")))
         self.assertIn("compose.override.yml", open(os.path.join(self.repo, ".migration-files")).read())
+        # what the first attempt carried over is carried over again, not lost
+        self.assertIn("migration-test-marker", open(os.path.join(self.repo, "nginx.conf")).read())
+        self.assertEqual(open(os.path.join(self.repo, "mailpit-extra.conf")).read(), "carried-over-config\n")
+        self.assertEqual(open(os.path.join(self.repo, ".huly.nginx")).read(), merged_nginx,
+                         "the retry must merge against the original .huly.nginx, not the merged one")
+        self.assertEqual(open(os.path.join(self.repo, ".migration-orig", ".huly.nginx")).read(), pristine_nginx)
         compose = [l for l in self.mutating_calls() if " compose " in f" {l} "]
         self.assertTrue(all(re.search(r"\b(run|pull)\b", l) for l in compose), compose)
 

@@ -6,7 +6,10 @@ end-to-end CI job (which really runs the result, so everything here must work).
 
   - a mail service (sending to a mailpit container) and the mailpit container itself
   - an extra environment variable on transactor, and a resource limit
-  - a variable for the mail service in huly_v7.conf (not part of the template)
+  - a variable for the mail service in huly_v7.conf (not part of the template), with a
+    space and a '$' in it
+  - a config file bind-mounted into mailpit, and a marker in the host nginx.conf (if any),
+    to check that files carried over survive a retried migration
   - .huly.nginx: a bigger upload limit and a location of your own (/_mailpit), and
     nginx made to start after mailpit (a static proxy_pass needs the host at startup)
   - upstream bugs fixed the way this repository fixed them (anyone who looked at the
@@ -16,6 +19,7 @@ end-to-end CI job (which really runs the result, so everything here must work).
 
 Usage: customize_huly.py HULY_DIR
 """
+import os
 import re
 import sys
 
@@ -38,6 +42,8 @@ def main(huly_dir: str) -> None:
 
   mailpit:
     image: axllent/mailpit:v1.21
+    volumes:
+      - ./mailpit-extra.conf:/etc/mailpit-extra.conf:ro
     restart: unless-stopped
     networks:
       - huly_net
@@ -70,6 +76,12 @@ def main(huly_dir: str) -> None:
     # are appended after setup has run - the same thing users do by hand
     with open(f"{huly_dir}/huly_v7.conf", "a") as f:
         f.write("SMTP_PASSWORD=mailpit-accepts-anything\n")
+        f.write("MAIL_DISPLAY_NAME='Acme Mail $team'\n")
+    with open(f"{huly_dir}/mailpit-extra.conf", "w") as f:
+        f.write("carried-over-config\n")
+    if os.path.exists(f"{huly_dir}/nginx.conf"):
+        with open(f"{huly_dir}/nginx.conf", "a") as f:
+            f.write("# migration-test-marker: your own host nginx config\n")
 
     nginx_path = f"{huly_dir}/.huly.nginx"
     nginx = open(nginx_path).read()

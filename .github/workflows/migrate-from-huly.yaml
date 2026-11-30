@@ -157,6 +157,9 @@ jobs:
           # the folder as an existing install
           if MIGRATE_TEST_INTERRUPT_AFTER=prepared new/migrate-from-huly.sh "$PWD/huly" --yes; then exit 1; fi
           grep -qx 'PHASE=prepared' new/.migration-state
+          # what the first attempt carried over is carried over again, not lost
+          grep -q 'migration-test-marker' new/nginx.conf
+          [ "$(cat new/mailpit-extra.conf)" = carried-over-config ]
           docker compose --project-directory huly ps --status running --format '{{.Image}}' | grep -q '^hardcoreeng/transactor'
           curl -fsS -o /dev/null "$HULY_URL/_mailpit/"
 
@@ -197,6 +200,10 @@ jobs:
           [ "$(docker compose exec -T transactor printenv MIGRATION_TEST_FLAG)" = kept ]
           [ "$(docker compose exec -T mail printenv SMTP_PASSWORD)" = mailpit-accepts-anything ]
           grep -q 'client_max_body_size 1G;' .huly.nginx
+          [ "$(docker compose exec -T mailpit cat /etc/mailpit-extra.conf)" = carried-over-config ]
+          # custom.conf values with spaces and '$' survive both bash (setup.sh) and Compose
+          bash -c 'set -e; source huly_v7.conf; [ "$MAIL_DISPLAY_NAME" = "Acme Mail \$team" ]'
+
           curl -fsS -o /dev/null "$HULY_URL/_mailpit/"
           ./healthcheck.sh
 

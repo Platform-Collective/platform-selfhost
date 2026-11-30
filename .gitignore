@@ -26,6 +26,7 @@ logs/
 .migration/
 .migration-state
 .migration-files
+.migration-orig/
 migration-report.md
 .huly.nginx.huly-orig
 __pycache__/

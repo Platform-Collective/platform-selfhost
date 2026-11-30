@@ -294,6 +294,9 @@ export SECURE=$_SECURE
 export HTTP_PORT=$_HTTP_PORT
 export HTTP_BIND=$HTTP_BIND
 export TITLE=${TITLE:-Platform}
+# The template writes TITLE='...': literal for both bash (source) and Compose (.env), so a
+# '$' or '"' in the title is kept as is. A single quote cannot be escaped in either.
+TITLE=${TITLE//\'/’}
 export DEFAULT_LANGUAGE=${DEFAULT_LANGUAGE:-en}
 export LAST_NAME_FIRST=${LAST_NAME_FIRST:-true}
 export DB_TYPE=$DB_TYPE

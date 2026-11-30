@@ -173,22 +173,32 @@ write_report() {
         echo "the stack was stopped, so all of them return to the same moment. It is restored from the"
         echo "Huly folder, with the Huly images and config:"
         echo ""
+        local q_repo q_huly q_backup
+        q_repo=$(printf '%q' "$REPO"); q_huly=$(printf '%q' "$HULY_DIR"); q_backup=$(printf '%q' "$backup")
         echo '```bash'
-        echo "cd $REPO && docker compose down"
+        echo "cd $q_repo && docker compose down"
         if [ -n "$backup" ]; then
-            echo "cp $REPO/restore.sh $HULY_DIR/ && cd $HULY_DIR && ./restore.sh $backup --yes"
+            echo "cp $q_repo/restore.sh $q_huly/ && cd $q_huly && ./restore.sh $q_backup --yes"
         elif [ "$SKIP_BACKUP" = true ]; then
             echo "# no backup was taken (--skip-backup): restore your own backup of the volumes, then"
-            echo "cd $HULY_DIR && docker compose up -d"
+            echo "cd $q_huly && docker compose up -d"
         else
             echo "# the backup is taken when Huly is stopped; until then Huly is untouched:"
-            echo "cd $HULY_DIR && docker compose up -d"
+            echo "cd $q_huly && docker compose up -d"
         fi
-        echo "rm $STATE_FILE"
+        echo "rm $(printf '%q' "$STATE_FILE")"
         echo '```'
         echo ""
-        echo "If you will not retry, the files the migration wrote here can be removed (backups/ stays):"
-        echo "\`cd $REPO && xargs rm -f < .migration-files && rm -f .migration-files && git checkout -- .\`"
+        echo "If you will not retry, remove what the migration wrote here and put back the files it"
+        echo "replaced (\`backups/\` stays):"
+        echo ""
+        echo '```bash'
+        echo "cd $q_repo"
+        # shellcheck disable=SC2016  # printed for the user to run
+        echo 'while IFS= read -r f; do rm -f -- "$f"; done < .migration-files'
+        echo '[ -d .migration-orig ] && cp -a .migration-orig/. . '
+        echo 'rm -rf .migration-files .migration-orig .migration .migration-state'
+        echo '```'
         echo ""
         if [ -f "$WORK/verify.md" ]; then cat "$WORK/verify.md"; echo ""; fi
         tail -n +2 "$PLAN" 2>/dev/null || true
@@ -282,17 +292,24 @@ compose_json "$HULY_DIR" > "$WORK/user.json" \
 compose_json "$BASE" -f "$BASE/compose.yml" > "$WORK/base.json"
 compose_json "$REPO" -f "$REPO/compose.yml" > "$WORK/ours.json"
 
+# An earlier, interrupted attempt may have replaced files here: plan against the originals
+# (kept in .migration-orig) and stage again what that attempt wrote (.migration-files).
+OURS_NGINX="$REPO/.huly.nginx"
+[ -f "$REPO/.migration-orig/.huly.nginx" ] && OURS_NGINX="$REPO/.migration-orig/.huly.nginx"
+written_before() { [ -f "$REPO/.migration-files" ] && grep -qxF -- "$1" "$REPO/.migration-files"; }
+
 set +e
 run_planner \
     --repo "$REPO" --huly-dir "$HULY_DIR" --huly-conf "$HULY_CONF" --stage "$STAGE" \
     --project "$PROJECT" --base-compose "$WORK/base.json" \
     --user-compose "$WORK/user.json" --ours-compose "$WORK/ours.json" \
     --base-nginx "$BASE/.huly.nginx" --image-map "$REPO/migration/image-map.txt" \
-    --on-conflict "$ON_CONFLICT" --report "$PLAN"
+    --on-conflict "$ON_CONFLICT" --report "$PLAN" \
+    --ours-nginx "$OURS_NGINX" --previous-files "$REPO/.migration-files"
 rc=$?
 set -e
 
-if [ -f "$HULY_DIR/nginx.conf" ] && [ ! -f "$REPO/nginx.conf" ]; then
+if [ -f "$HULY_DIR/nginx.conf" ] && { [ ! -f "$REPO/nginx.conf" ] || written_before nginx.conf; }; then
     cp -p "$HULY_DIR/nginx.conf" "$STAGE/nginx.conf"
     {
         echo ""
@@ -349,15 +366,28 @@ blue "Writing config into $REPO (Huly keeps running)"
 state_set HULY_DIR "$HULY_DIR"
 state_set PROJECT "$PROJECT"
 state_set PHASE preparing
-# Files a previous, interrupted attempt wrote here are replaced, not merged with.
+# Files a previous, interrupted attempt wrote here are replaced, not merged with (they
+# were staged again above). Files of this repository that get replaced (.huly.nginx) are
+# kept once in .migration-orig, for the next attempt's plan and for a clean-up.
+staged=$(cd "$STAGE" && find . -type f | sed 's|^\./||')
+while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if [ -f "$REPO/$f" ] && ! written_before "$f" && [ ! -e "$REPO/.migration-orig/$f" ]; then
+        mkdir -p "$(dirname "$REPO/.migration-orig/$f")"
+        cp -p "$REPO/$f" "$REPO/.migration-orig/$f"
+    fi
+done <<< "$staged"
 if [ -f "$REPO/.migration-files" ]; then
-    while IFS= read -r f; do rm -f "$REPO/$f"; done < "$REPO/.migration-files"
+    while IFS= read -r f; do [ -n "$f" ] && rm -f -- "$REPO/$f"; done < "$REPO/.migration-files"
 fi
-(cd "$STAGE" && find . -type f | sed 's|^\./||') > "$REPO/.migration-files"
-echo "huly_v7.conf" >> "$REPO/.migration-files"
+{ echo "$staged"; echo "huly_v7.conf"; } | grep . | sort -u > "$REPO/.migration-files"
+[ -f "$REPO/nginx.conf" ] || NGINX_CONF_GENERATED=true
 cp -a "$STAGE"/. "$REPO"/
 ln -sfn huly_v7.conf "$REPO/.env"
 ./setup.sh --no-start < /dev/null > "$WORK/setup.log" 2>&1 || { cat "$WORK/setup.log"; die "setup.sh failed (above). Huly is untouched."; }
+if [ "${NGINX_CONF_GENERATED:-false}" = true ] && [ -f "$REPO/nginx.conf" ]; then
+    echo "nginx.conf" >> "$REPO/.migration-files"   # generated by setup.sh, so ours to clean up
+fi
 
 blue "Validating the generated config"
 docker compose config -q || die "The generated Compose config is invalid (above). Huly is untouched."
@@ -473,6 +503,15 @@ workspaces_status() {
             WHERE (s.is_disabled IS NULL OR s.is_disabled = FALSE)
               AND (s.mode IS NULL OR s.mode NOT IN ('deleted', 'archived', 'manual-creation'))" | tail -1
 }
+workspaces_status_fallback() {
+    local major minor patch
+    IFS=. read -r major minor patch <<< "$1"
+    cr_sql "SELECT count(*), count(*) FILTER (WHERE NOT ((s.mode IS NULL OR s.mode = 'active')
+              AND NOT (s.version_major = $major AND s.version_minor = $minor AND s.version_patch = $patch)))
+            FROM global_account.workspace_status s
+            WHERE (s.is_disabled IS NULL OR s.is_disabled = FALSE)
+              AND (s.mode IS NULL OR s.mode NOT IN ('deleted', 'archived', 'manual-creation'))" | tail -1
+}
 workspaces_not_ready() {
     local major minor patch
     IFS=. read -r major minor patch <<< "$1"
@@ -489,8 +528,22 @@ READY=unknown
 MODEL=""
 TOTAL=""
 NOT_READY=""
+SOURCE_VERSION=$(conf_get HULY_VERSION | sed 's/^[^0-9]*//')
 while :; do
+    # The workspace service logs its model version when it starts; it is kept in the state
+    # file as soon as it is seen, so log rotation or a later rerun does not lose it.
     MODEL=$(model_version)
+    if [ -n "$MODEL" ]; then state_set MODEL_VERSION "$MODEL"; else MODEL=$(state_get MODEL_VERSION); fi
+    if [ -z "$MODEL" ] && [ -n "$SOURCE_VERSION" ]; then
+        # Without it: every workspace active and none left at the Huly version.
+        if status=$(workspaces_status_fallback "$SOURCE_VERSION") && [ -n "$status" ]; then
+            TOTAL=$(echo "$status" | cut -f1)
+            NOT_READY=$(echo "$status" | cut -f2)
+            echo "  (model version not in the workspace logs) $((TOTAL - NOT_READY)) of $TOTAL workspaces active and past $SOURCE_VERSION"
+            if [ "$NOT_READY" = 0 ]; then READY=ok; MODEL="a version past $SOURCE_VERSION"; break; fi
+            READY=waiting_fallback
+        fi
+    fi
     if [ -n "$MODEL" ]; then
         if status=$(workspaces_status "$MODEL") && [ -n "$status" ]; then
             TOTAL=$(echo "$status" | cut -f1)
@@ -516,6 +569,9 @@ done
                  done
                  echo "  A version newer than $MODEL means this release is older than the Huly data: use a newer release."
                  echo "  Otherwise watch \`docker compose logs -f workspace\` and rerun this script to check again." ;;
+        waiting_fallback)
+                 echo "- Workspaces: **$NOT_READY of $TOTAL** still at the Huly version $SOURCE_VERSION or not active after $WAIT_MINUTES min"
+                 echo "  (the workspace service's model version was not found in its logs). Watch \`docker compose logs -f workspace\`." ;;
         *)       echo "- Workspaces: **could not be checked** (model version or account database not readable yet)" ;;
     esac
 } > "$WORK/verify.md"

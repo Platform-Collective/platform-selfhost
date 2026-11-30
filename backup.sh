@@ -140,7 +140,8 @@ require_src() {
     if [ -n "$1" ]; then REQUIRED_ARCHIVES+=("$2"); else missing+=("$3"); fi
 }
 IFS=',' read -r -a required <<< "$REQUIRE"
-for r in "${required[@]}"; do
+# ${arr[@]+"${arr[@]}"}: an empty array is "unbound" under set -u on bash < 4.4 (macOS)
+for r in ${required[@]+"${required[@]}"}; do
     case $r in
         db)
             if [ -n "$CR_SRC" ]; then REQUIRED_ARCHIVES+=(cockroach.tar.gz)
@@ -176,7 +177,7 @@ if [ "$FULL" = true ]; then
     archive "$REDPANDA_SRC" redpanda.tar.gz "Redpanda log"
 fi
 
-for a in "${REQUIRED_ARCHIVES[@]}"; do
+for a in ${REQUIRED_ARCHIVES[@]+"${REQUIRED_ARCHIVES[@]}"}; do
     echo "  - verifying $a"
     if ! docker run --rm -v "$DEST_ABS":/backup:ro alpine tar tzf "/backup/$a" >/dev/null; then
         echo -e "\033[1;31m$a cannot be read back; the backup is not usable.\033[0m" >&2

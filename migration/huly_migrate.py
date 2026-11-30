@@ -72,9 +72,10 @@ class Report:
 # --------------------------------------------------------------------------- config
 
 
-def parse_dotenv(path: str) -> Dict[str, str]:
+def parse_dotenv(path: str, quotes: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """Parse KEY=VALUE lines the way docker compose reads .env (not the way bash sources it:
-    upstream writes values such as `TITLE=Huly Self Host` unquoted)."""
+    upstream writes values such as `TITLE=Huly Self Host` unquoted). If `quotes` is given,
+    it receives the quote character each value was written with ('' for none)."""
     values: Dict[str, str] = {}
     with open(path, encoding="utf-8") as f:
         for raw in f:
@@ -88,11 +89,14 @@ def parse_dotenv(path: str) -> Dict[str, str]:
             key, value = line.split("=", 1)
             key = key.strip()
             value = value.strip()
+            quote = ""
             if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-                value = value[1:-1]
+                quote, value = value[0], value[1:-1]
             else:
                 value = re.sub(r"\s+#.*$", "", value)
             values[key] = value
+            if quotes is not None:
+                quotes[key] = quote
     return values
 
 
@@ -137,7 +141,8 @@ VOLUME_KEYS = [
 
 
 def plan_config(args: argparse.Namespace, rep: Report) -> Dict[str, str]:
-    conf = parse_dotenv(args.huly_conf)
+    quotes: Dict[str, str] = {}
+    conf = parse_dotenv(args.huly_conf, quotes)
     known = set(template_keys(os.path.join(args.repo, ".template.huly.conf")))
     known |= set(template_keys(os.path.join(args.repo, ".template.db-cockroach.conf")))
 
@@ -195,7 +200,15 @@ def plan_config(args: argparse.Namespace, rep: Report) -> Dict[str, str]:
             f.write("# Variables carried over from the Huly config that are not in this repository's\n"
                     "# template. setup.sh appends this file to huly_v7.conf on every run.\n")
             for key in sorted(custom):
-                f.write(f"{key}={custom[key]}\n")
+                # setup.sh appends this to huly_v7.conf and sources it, and Compose reads it as
+                # .env: single quotes keep the value literal for both.
+                value = custom[key]
+                if "$" in value and quotes.get(key) != "'":
+                    rep.check(f"`{key}` in custom.conf contains `$`: Compose used to substitute variables "
+                              "in it, now it is taken literally. Edit custom.conf if you relied on that.")
+                if "'" in value:
+                    rep.check(f"`{key}` contains a single quote; check its value in custom.conf")
+                f.write(f"{key}={shell_quote(value)}\n")
 
     # Secrets: the value the running stack was started with (from the config) wins over the
     # .secret file; they differ only if someone edited the config by hand.
@@ -408,6 +421,9 @@ def service_delta(name: str, b: Dict[str, Any], u: Dict[str, Any], o: Dict[str, 
         def take() -> None:
             v = rewrite_paths(key, value, args, rep, copies, name)
             delta[key] = v if not isinstance(v, (list, dict)) else Override(v)
+            if key == "image" and not str(v).startswith("platformcollective/"):
+                rep.check(f"`{name}` runs your own image `{v}` instead of Platform Collective's. It will "
+                          "run against data the new version migrates: make sure it is built for this release.")
 
         if state == "theirs":
             take()
@@ -516,6 +532,11 @@ def rewrite_paths(key: str, value: Any, args: argparse.Namespace, rep: Report,
     return value
 
 
+def exists_here(args: argparse.Namespace, rel: str) -> bool:
+    """A file that is already here, and was not put here by an earlier attempt of this
+    migration (those are replaced, so they must be staged again)."""
+    return os.path.exists(os.path.join(args.repo, rel)) and os.path.normpath(rel) not in args.previous
+
 def carry_file(path: str, args: argparse.Namespace, rep: Report, copies: List[Tuple[str, str]],
                name: str, what: str) -> str:
     """A relative file path from the Huly folder: copy the file here when it lives inside that
@@ -523,7 +544,7 @@ def carry_file(path: str, args: argparse.Namespace, rep: Report, copies: List[Tu
     abs_src = os.path.normpath(os.path.join(args.huly_dir, path))
     rel = os.path.relpath(abs_src, args.huly_dir)
     if os.path.isfile(abs_src) and not rel.startswith(".."):
-        if not os.path.exists(os.path.join(args.repo, rel)):
+        if not exists_here(args, rel):
             copies.append((abs_src, rel))
             rep.add("Files", f"`{name}`: {what} `{rel}` copied from the Huly folder")
         else:
@@ -551,7 +572,7 @@ def rewrite_volume_list(volumes: List[Any], args: argparse.Namespace, rep: Repor
                 abs_src = os.path.normpath(os.path.join(args.huly_dir, src))
                 rel = os.path.relpath(abs_src, args.huly_dir)
                 if os.path.isfile(abs_src) and not rel.startswith(".."):
-                    if not os.path.exists(os.path.join(args.repo, rel)):
+                    if not exists_here(args, rel):
                         copies.append((abs_src, rel))
                         rep.add("Files", f"`{name}`: `{rel}` copied from the Huly folder")
                     else:
@@ -618,7 +639,10 @@ def emit(prefix: str, item: Any, indent: int, in_list: bool = False) -> str:
 REPEATABLE = {
     "proxy_set_header", "add_header", "set", "rewrite", "location", "if", "include", "listen",
     "error_page", "allow", "deny", "map", "server", "upstream", "sub_filter", "more_set_headers",
-    "limit_req", "set_real_ip_from",
+    "limit_req", "set_real_ip_from", "access_log", "proxy_hide_header", "proxy_pass_header",
+    "ssl_certificate", "ssl_certificate_key", "limit_conn", "limit_conn_zone", "limit_req_zone",
+    "proxy_cache_path", "proxy_cookie_path", "proxy_cookie_domain", "proxy_redirect",
+    "proxy_ssl_conf_command", "ssl_conf_command", "env", "load_module",
 }
 BLANK, DISABLED, HEADER = "\x02", "\x00", "\x01"
 
@@ -832,7 +856,7 @@ def plan_nginx(args: argparse.Namespace, rep: Report) -> None:
         return
     base_text = open(args.base_nginx, encoding="utf-8").read()
     user_text = open(user_path, encoding="utf-8").read()
-    ours_text = open(os.path.join(args.repo, ".huly.nginx"), encoding="utf-8").read()
+    ours_text = open(args.ours_nginx, encoding="utf-8").read()
     norm = lambda t: [l.rstrip() for l in t.strip().splitlines()]  # noqa: E731
     if norm(base_text) == norm(user_text):
         rep.add("nginx (.huly.nginx)", "not customized, this repository's version is used")
@@ -863,9 +887,15 @@ def main() -> int:
     p.add_argument("--image-map", required=True)
     p.add_argument("--on-conflict", choices=["stop", "ours", "theirs"], default="stop")
     p.add_argument("--report", required=True)
+    p.add_argument("--ours-nginx", help="this repository's .huly.nginx before any migration attempt")
+    p.add_argument("--previous-files", help="files an earlier, interrupted attempt wrote here")
     args = p.parse_args()
     args.huly_dir = os.path.abspath(args.huly_dir)
     args.repo = os.path.abspath(args.repo)
+    args.ours_nginx = args.ours_nginx or os.path.join(args.repo, ".huly.nginx")
+    args.previous = set()
+    if args.previous_files and os.path.isfile(args.previous_files):
+        args.previous = {os.path.normpath(l.strip()) for l in open(args.previous_files) if l.strip()}
     os.makedirs(args.stage, exist_ok=True)
 
     rep = Report()

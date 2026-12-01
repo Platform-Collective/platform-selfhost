@@ -117,6 +117,23 @@ jobs:
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
 
+      - name: Stand in for minio/minio
+        # The release commit runs minio/minio, which MinIO withdrew from Docker Hub in September
+        # 2026; installs that run it have the image locally. Build a local minio/minio from the
+        # Silo image this repository uses (same server, same on-disk format), with Silo's `mcli`
+        # as `mc` for upstream's healthcheck, so Compose finds it and does not pull.
+        if: matrix.upstream == 'release'
+        run: |
+          silo=$(sed -n 's/^ *image: "\(pgsty\/silo:[^"]*\)".*/\1/p' new/compose.yml)
+          [ -n "$silo" ]
+          docker pull "$silo"
+          cid=$(docker create "$silo")
+          mcli=$(docker export "$cid" | tar -t | grep -E '(^|/)mcli$' | head -1)
+          docker rm "$cid" > /dev/null
+          [ -n "$mcli" ] || { echo "no mcli in $silo"; exit 1; }
+          printf 'FROM %s\nCOPY --from=%s /%s /usr/bin/mc\n' "$silo" "$silo" "$mcli" | docker build -t minio/minio -
+          docker run --rm --entrypoint mc minio/minio --version
+
       - name: Pin version under test
         if: env.TARGET_VERSION != ''
         run: sed -i "s/^HULY_VERSION=.*/HULY_VERSION=${TARGET_VERSION}/" new/.template.huly.conf
@@ -190,6 +207,12 @@ jobs:
           new/migrate-from-huly.sh "$PWD/huly" --yes
           grep -qx 'PHASE=done' new/.migration-state
           cat new/migration-report.md
+          # an install on minio/minio is told to keep the image the rollback needs
+          if [ "${{ matrix.upstream }}" = release ]; then
+            grep -q 'Keep the `minio/minio' new/migration-report.md
+          else
+            if grep -q 'Keep the `minio/minio' new/migration-report.md; then exit 1; fi
+          fi
 
       - name: Data survived
         working-directory: new

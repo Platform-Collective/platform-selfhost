@@ -189,6 +189,16 @@ write_report() {
         echo "rm $(printf '%q' "$STATE_FILE")"
         echo '```'
         echo ""
+        local minio_image
+        minio_image=$( (cd "$HULY_DIR" && docker compose -p "$project" config --images 2>/dev/null) \
+            | grep -E '^(docker\.io/)?minio/minio(:|$)' | head -1 || true)
+        if [ -n "$minio_image" ]; then
+            echo "**Keep the \`$minio_image\` image.** Huly runs it, and MinIO withdrew it from Docker Hub in"
+            echo "September 2026: it cannot be pulled again. The rollback starts Huly from the copy on this"
+            echo "host, so do not remove it (\`docker image rm\`, \`docker image prune -a\`, \`docker system prune -a\`)"
+            echo "until you are sure you will not roll back."
+            echo ""
+        fi
         echo "If you will not retry, remove what the migration wrote here and put back the files it"
         echo "replaced (\`backups/\` stays):"
         echo ""

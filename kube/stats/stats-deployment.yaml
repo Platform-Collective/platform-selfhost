@@ -15,7 +15,7 @@ spec:
         app: stats
     spec:
       containers:
-        - image: platformcollective/stats:s0.7.432
+        - image: platformcollective/stats:s0.7.441
           name: stats
           env:
             - name: PORT

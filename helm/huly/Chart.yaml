@@ -3,7 +3,7 @@ name: huly
 description: Platform Collective platform — self-hosted deployment
 type: application
 version: 0.1.0
-appVersion: "s0.7.432"
+appVersion: "s0.7.441"
 home: https://github.com/Platform-Collective/platform
 sources:
   - https://github.com/Platform-Collective/platform-selfhost

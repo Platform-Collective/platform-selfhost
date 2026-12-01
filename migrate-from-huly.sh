@@ -303,7 +303,7 @@ run_planner \
     --repo "$REPO" --huly-dir "$HULY_DIR" --huly-conf "$HULY_CONF" --stage "$STAGE" \
     --project "$PROJECT" --base-compose "$WORK/base.json" \
     --user-compose "$WORK/user.json" --ours-compose "$WORK/ours.json" \
-    --base-nginx "$BASE/.huly.nginx" --image-map "$REPO/migration/image-map.txt" \
+    --base-nginx "$BASE/.huly.nginx" --base-earlier "$BASE/earlier-values.json" --image-map "$REPO/migration/image-map.txt" \
     --on-conflict "$ON_CONFLICT" --report "$PLAN" \
     --ours-nginx "$OURS_NGINX" --previous-files "$REPO/.migration-files"
 rc=$?
@@ -398,6 +398,38 @@ if [ -n "${MIGRATE_TEST_FAIL_PULL:-}" ]; then
     die "MIGRATE_TEST_FAIL_PULL: simulated pull failure (test). Huly is untouched; rerun when the registry is reachable."
 fi
 [ -n "${MIGRATE_TEST_SKIP_PULL:-}" ] || docker compose pull --ignore-buildable || die "Could not pull all images (above). Huly is untouched; rerun when the registry is reachable."
+
+# The backup is taken while Huly is stopped: check now, while it still runs, that it fits.
+# The estimate is the uncompressed size of the volumes backup.sh archives (an upper bound;
+# the file store and search index barely compress). backup.sh archives with alpine, so it is
+# pulled here too rather than during the downtime.
+if [ "$SKIP_BACKUP" = false ]; then
+    blue "Checking free space for the backup"
+    docker pull -q alpine > /dev/null || die "Could not pull alpine, which the backup uses (above). Huly is untouched."
+    need_kb=0
+    seen=" "
+    for cid in $(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" || true); do
+        dests="/cockroach/cockroach-data /var/lib/postgresql /usr/share/elasticsearch/data /var/lib/redpanda/data"
+        # /data is the file store only on minio (other services may mount something there)
+        [ "$(docker inspect "$cid" --format '{{index .Config.Labels "com.docker.compose.service"}}' 2>/dev/null)" = minio ] \
+            && dests="$dests /data"
+        for dest in $dests; do
+            src=$(docker inspect "$cid" --format \
+                "{{range .Mounts}}{{if eq .Destination \"$dest\"}}{{if .Name}}{{.Name}}{{else}}{{.Source}}{{end}}{{end}}{{end}}" 2>/dev/null || true)
+            [ -n "$src" ] || continue
+            case "$seen" in *" $src "*) continue ;; esac
+            seen="$seen$src "
+            kb=$(docker run --rm -v "$src":/d:ro alpine du -sk /d 2>/dev/null | awk '{print $1}')
+            need_kb=$((need_kb + ${kb:-0}))
+        done
+    done
+    mkdir -p "$REPO/backups"
+    free_kb=$(df -Pk "$REPO/backups" | awk 'NR == 2 {print $4}')
+    echo "  backup: up to $((need_kb / 1024)) MB, free: $((free_kb / 1024)) MB in $REPO/backups"
+    if [ "${MIGRATE_TEST_FREE_KB:-$free_kb}" -lt "$need_kb" ]; then   # MIGRATE_TEST_FREE_KB: test hook
+        die "Not enough free space for the backup in $REPO/backups. Free up space (or move this folder to a bigger disk) and rerun - Huly is untouched."
+    fi
+fi
 
 # nginx -t needs the upstream host names to resolve; a one-off container on the project
 # network sees the running Huly services under the same names.

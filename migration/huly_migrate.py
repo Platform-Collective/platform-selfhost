@@ -330,6 +330,7 @@ def plan_compose(args: argparse.Namespace, rep: Report) -> None:
         return out
 
     b_svc, u_svc, o_svc = services(base, None), services(user, "user"), services(ours, None)
+    normalize_earlier(args, b_svc, u_svc, rep)
     override_services: Dict[str, Any] = {}
     copies: List[Tuple[str, str]] = []
 
@@ -387,6 +388,31 @@ def plan_compose(args: argparse.Namespace, rep: Report) -> None:
         target = os.path.join(args.stage, dst)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copy2(src, target)
+
+
+def normalize_earlier(args: argparse.Namespace, b_svc: Dict[str, Any], u_svc: Dict[str, Any], rep: Report) -> None:
+    """Values from earlier upstream revisions of the same version count as unchanged.
+
+    Upstream changed files after releasing v0.7.426 without bumping the version (minio/minio
+    became pgsty/silo), so the user's value may be one that upstream itself had. Compared
+    with the current pristine files it would look like the user's own change: carried over,
+    or a conflict with this repository's value.
+    """
+    if not args.base_earlier or not os.path.isfile(args.base_earlier):
+        return
+    earlier = json.load(open(args.base_earlier)).get("services") or {}
+    for name, keys in earlier.items():
+        u, b = u_svc.get(name), b_svc.get(name)
+        if u is None or b is None:
+            continue
+        for key, values in keys.items():
+            if key in u and u[key] in values and u.get(key) != b.get(key, ABSENT):
+                rep.add("Services", f"`{name}`: your `{key}` `{short(u[key])}` is what upstream had before it changed "
+                        f"to `{short(b.get(key))}`; this repository's value is used")
+                if key in b:
+                    u[key] = b[key]
+                else:
+                    del u[key]
 
 
 def resolve_conflict(rep: Report, what: str, take_theirs, args: argparse.Namespace, detail: str = "") -> None:
@@ -884,6 +910,7 @@ def main() -> int:
     p.add_argument("--user-compose", required=True, help="docker compose config JSON of the Huly checkout")
     p.add_argument("--ours-compose", required=True, help="docker compose config JSON of this repository")
     p.add_argument("--base-nginx", required=True)
+    p.add_argument("--base-earlier", help="values from earlier upstream revisions of the same version (JSON)")
     p.add_argument("--image-map", required=True)
     p.add_argument("--on-conflict", choices=["stop", "ours", "theirs"], default="stop")
     p.add_argument("--report", required=True)

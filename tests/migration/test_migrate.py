@@ -157,6 +157,24 @@ class MigrationTest(MigrationFixture):
         self.assertIn("location /_mailpit/ {", nginx)
         self.assertIn("resolver 127.0.0.11", nginx, "our own nginx changes must survive")
 
+    def test_install_from_before_upstream_switched_to_silo(self):
+        # upstream v0.7.426 as released (e8c0350): minio/minio, changed later without a new version
+        self.edit("compose.yml", 'image: "pgsty/silo"', 'image: "minio/minio"')
+        self.migrate()
+        self.assertIsNone(self.staged("compose.override.yml"))
+        self.assertIn("`minio`: your `image` `minio/minio` is what upstream had", self.plan())
+        self.assertNotIn("Check before migrating", self.plan())
+
+    def test_install_from_before_silo_with_customizations(self):
+        self.edit("compose.yml", 'image: "pgsty/silo"', 'image: "minio/minio"')
+        customize_huly.main(self.huly)
+        # a real conflict elsewhere: --on-conflict=theirs must not bring minio/minio back
+        self.edit("compose.yml", "      - FRONT_URL=http://localhost:8087\n", "      - FRONT_URL=https://huly.example.com\n")
+        self.migrate("--on-conflict=theirs")
+        svc = self.effective_compose()["services"]
+        self.assertTrue(svc["minio"]["image"].startswith("pgsty/silo:"), svc["minio"]["image"])
+        self.assertEqual(svc["minio"]["healthcheck"]["test"], ["CMD", "silo", "healthcheck", "ready"])
+
     def test_uncommented_location_uses_our_version(self):
         text = open(os.path.join(self.huly, ".huly.nginx")).read()
         start = text.index("    #location /_love {")
@@ -324,6 +342,7 @@ DOCKER_SHIM = """#!/usr/bin/env bash
 # Records every docker call; fakes the ones that need a daemon with images (compose run =
 # nginx -t, compose pull) and passes the rest to the real docker CLI.
 printf '%s\\n' "$*" >> "$DOCKER_LOG"
+[ "$1" = pull ] && exit 0
 if [[ " $* " == *" compose "* ]]; then
     case " $* " in *" run "*|*" pull "*) exit 0 ;; esac
     if [ -n "${FAKE_STACK:-}" ]; then
@@ -442,6 +461,12 @@ class RetryPaths(MigrationFixture):
         self.assertEqual(open(os.path.join(self.repo, ".migration-orig", ".huly.nginx")).read(), pristine_nginx)
         compose = [l for l in self.mutating_calls() if " compose " in f" {l} "]
         self.assertTrue(all(re.search(r"\b(run|pull)\b", l) for l in compose), compose)
+
+    def test_not_enough_space_for_the_backup(self):
+        self.run_script("--yes", expect=1, MIGRATE_TEST_FREE_KB="-1")
+        self.assertIn("Not enough free space for the backup", self.output)
+        self.assertEqual(self.phase(), "preparing", "nothing switched: a rerun redoes the preparation")
+        self.assertFalse([l for l in self.docker_calls() if re.search(r"\b(stop|down)\b", l)], self.docker_calls())
 
     # ------------------------------------------------------------- verify step
     WORKSPACE_LOG = ("Starting workspace service in region: DEFAULT for operation: all "

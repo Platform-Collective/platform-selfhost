@@ -1,0 +1,14 @@
+{
+  "_comment": [
+    "Values that earlier upstream revisions of v0.7.426 had and the pristine files here no longer have.",
+    "Upstream released v0.7.426 on 2026-07-04 (e8c0350) and changed files later without a new version,",
+    "so an install of the same version can hold either value. A value listed here is treated as",
+    "unchanged by the user, not as a user's change: this repository's value is used.",
+    "  minio.image: upstream switched from minio/minio to pgsty/silo on 2026-09-29 (huly-selfhost#336)."
+  ],
+  "services": {
+    "minio": {
+      "image": ["minio/minio"]
+    }
+  }
+}

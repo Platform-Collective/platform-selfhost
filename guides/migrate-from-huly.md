@@ -11,6 +11,21 @@ For a v0.6 (MongoDB) install, follow the
 [v0.7.204 section of MIGRATION.md](../MIGRATION.md#v07204) instead. The script detects such
 an install and refuses to run.
 
+Only Docker Compose installs are migrated. For upstream's Helm chart (`helm/huly`) or the
+plain Kubernetes manifests (`kube/`), there is no in-place migration: install this
+repository's chart or manifests and move the data over with a backup and restore. An
+install set up with upstream's Traefik variant (`traefik/`) is migrated without its
+Traefik part: the plan lists `traefik/docker-compose.yaml` and `letsencrypt` under
+**Not migrated**; set Traefik up again from [traefik/README.md](../traefik/README.md) here.
+
+### Before you start
+
+- **Disk space.** The backup is a full copy of the database, the file store, the search
+  index and the event log, written to `backups/` in this folder; it needs up to the size of
+  those volumes. The script checks that it fits before anything is stopped.
+- **Downtime.** Huly is stopped from the backup until the new stack is up and the
+  workspaces are upgraded: plan for a maintenance window.
+
 ## Steps
 
 ```bash
@@ -34,8 +49,9 @@ Huly keeps running until everything that can fail early has been checked:
    script cannot verify is listed under **Check before migrating**: a source version other
    than v0.7.426, volume sources built from variables, build contexts and env files.
 2. **Prepare.** Writes the config here and validates it (`docker compose config`, then
-   `nginx -t` on the merged `.huly.nginx`). Pulls every image and writes
-   `migration-report.md` with the recovery steps. Huly is still untouched.
+   `nginx -t` on the merged `.huly.nginx`). Pulls every image, checks that the backup will
+   fit (the uncompressed size of the data volumes against the free space in `backups/`)
+   and writes `migration-report.md` with the recovery steps. Huly is still untouched.
 3. **Switch.** Stops Huly and takes a **full** backup: database, file store, search index and
    event log. Both the database and file store archives are required and read back. Then it
    removes the Huly containers; the volumes stay. If anything fails before the containers
@@ -71,6 +87,16 @@ pass `--project=NAME`. The project and its volumes are shown before you confirm.
 
 Your changes are worked out against the pristine upstream files (`migration/huly-v0.7.426`).
 Anything you changed is carried over on top of this repository's versions.
+
+Upstream changed some files after releasing v0.7.426 without a new version: installs from
+before 29 September 2026 run `minio/minio`, later ones `pgsty/silo`. Values from such
+earlier upstream revisions (`migration/huly-v0.7.426/earlier-values.json`) are not treated
+as your changes: this repository's value is used, and the plan says so under **Services**.
+
+MinIO withdrew `minio/minio` from Docker Hub in September 2026, so it cannot be pulled
+again. If your Huly runs it, the copy on your host is the only one: the rollback starts
+Huly from it. Do not remove it (`docker image prune -a`, `docker system prune -a`) until you
+are sure you will not roll back; `migration-report.md` reminds you of this.
 
 | In the Huly folder | Here |
 |---|---|
@@ -125,7 +151,8 @@ CI (`.github/workflows/migrate-from-huly.yaml`) runs three kinds of checks:
 
 - the planner tests in `tests/migration`;
 - a check that every upstream image has a published counterpart;
-- an end-to-end run. Upstream Huly is installed with typical changes and data is created.
+- an end-to-end run, from both the v0.7.426 release commit and the latest upstream commit.
+  Upstream Huly is installed with typical changes and data is created.
   The run checks that a migration interrupted before the switch leaves Huly running, and
   that one interrupted mid-switch can be continued. It then opens the existing workspace
   in a browser, checks the carried-over changes, and rolls back to Huly from the backup.

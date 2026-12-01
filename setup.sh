@@ -5,6 +5,7 @@ CONFIG_FILE="huly_v7.conf"
 RESET_VOLUMES=false
 SECRET=false
 QUICK=false
+NO_START=false
 DB_ARG=""
 
 while [ $# -gt 0 ]; do
@@ -17,6 +18,9 @@ while [ $# -gt 0 ]; do
             ;;
         --quick)
             QUICK=true
+            ;;
+        --no-start)
+            NO_START=true
             ;;
         --db=*)
             DB_ARG="${1#--db=}"
@@ -31,6 +35,7 @@ while [ $# -gt 0 ]; do
             echo "  --secret         Generate a new secret key"
             echo "  --reset-volumes  Reset all volume paths to default Docker named volumes"
             echo "  --quick          Quick setup with defaults (localhost:8087, no SSL, auto-start)"
+            echo "  --no-start       Only write the config: do not start the stack or reload host nginx"
             echo "  --db TYPE        Database for a new install: 'cockroach' (default) or 'postgres'."
             echo "                   An existing install keeps its database; switching does not migrate data."
             echo "  --help           Show this help message"
@@ -289,6 +294,9 @@ export SECURE=$_SECURE
 export HTTP_PORT=$_HTTP_PORT
 export HTTP_BIND=$HTTP_BIND
 export TITLE=${TITLE:-Platform}
+# The template writes TITLE='...': literal for both bash (source) and Compose (.env), so a
+# '$' or '"' in the title is kept as is. A single quote cannot be escaped in either.
+TITLE=${TITLE//\'/’}
 export DEFAULT_LANGUAGE=${DEFAULT_LANGUAGE:-en}
 export LAST_NAME_FIRST=${LAST_NAME_FIRST:-true}
 export DB_TYPE=$DB_TYPE
@@ -297,6 +305,9 @@ export CR_USERNAME=${CR_USERNAME:-selfhost}
 export PG_DATABASE=${PG_DATABASE:-huly}
 export PG_USERNAME=${PG_USERNAME:-selfhost}
 export REDPANDA_ADMIN_USER=${REDPANDA_ADMIN_USER:-superadmin}
+# The Docker project name: containers and named volumes are prefixed with it, so an
+# existing install must keep its value (installs migrated from Huly may use another one).
+export DOCKER_NAME=${DOCKER_NAME:-huly_v7}
 export VOLUME_ELASTIC_PATH=$_VOLUME_ELASTIC_PATH
 export VOLUME_FILES_PATH=$_VOLUME_FILES_PATH
 export VOLUME_CR_DATA_PATH=$_VOLUME_CR_DATA_PATH
@@ -310,6 +321,16 @@ export REDPANDA_SECRET=$(cat .rp.secret)
 
 envsubst < .template.huly.conf > $CONFIG_FILE
 envsubst < ".template.db-${DB_TYPE}.conf" >> $CONFIG_FILE
+
+# custom.conf holds your own variables (for services you added in compose.override.yml,
+# for example). The config above is regenerated on every run, so they live there instead.
+if [ -f custom.conf ]; then
+    {
+        echo ""
+        echo "# --- from custom.conf (edit that file, not this section) ---"
+        grep -vE '^[[:space:]]*(#|$)' custom.conf
+    } >> $CONFIG_FILE
+fi
 
 source "$CONFIG_FILE"
 
@@ -350,7 +371,9 @@ compose_failed() {
     exit 1
 }
 
-if [ "$QUICK" == true ]; then
+if [ "$NO_START" == true ]; then
+    echo "Not starting (--no-start). Run 'docker compose up -d' to start the platform."
+elif [ "$QUICK" == true ]; then
     echo -e "\033[1;32mRunning 'docker compose up -d' now...\033[0m"
     docker compose up -d || compose_failed
 else
@@ -367,7 +390,11 @@ else
 fi
 
 echo -e "\033[1;32mSetup is complete!\n Generating nginx.conf...\033[0m"
-./nginx.sh
+if [ "$NO_START" == true ]; then
+    NGINX_NO_RELOAD=1 ./nginx.sh
+else
+    ./nginx.sh
+fi
 
 if [ "$QUICK" == true ]; then
     echo ""

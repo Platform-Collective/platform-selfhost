@@ -1,0 +1,253 @@
+name: migrate-from-huly
+
+# Checks migrate-from-huly.sh, the in-place move of an upstream Huly install
+# (hcengineering/huly-selfhost) to this repository:
+#   unit    - shellcheck + tests/migration (planner, merges, refusals; no Docker daemon)
+#   images  - every hardcoreeng/* image upstream mentions has a mapping, and every
+#             platformcollective/* image in the map is published for the version under test
+#   e2e     - install upstream Huly with typical changes (extra services, env, nginx,
+#             custom variables), create data, migrate, check the data and the changes
+#             survived, then roll back to Huly from the backup
+#
+# Upstream is frozen; HULY_SELFHOST_REF pins the commit users migrate from.
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.client_payload.version || inputs.huly_version || '' }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    paths:
+      - migrate-from-huly.sh
+      - migration/**
+      - tests/migration/**
+      - tests/smoke.sh
+      - compose.yml
+      - .huly.nginx
+      - .template.*
+      - setup.sh
+      - backup.sh
+      - restore.sh
+      - .github/workflows/migrate-from-huly.yaml
+  push:
+    branches: [main]
+    paths:
+      - migrate-from-huly.sh
+      - migration/**
+      - tests/migration/**
+      - compose.yml
+      - .huly.nginx
+      - .template.*
+      - setup.sh
+      - backup.sh
+      - restore.sh
+      - .github/workflows/migrate-from-huly.yaml
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      huly_version:
+        description: 'Platform Collective version to migrate to; empty = the one in .template.huly.conf'
+        required: false
+  repository_dispatch:
+    types: [platform-release]
+
+permissions:
+  contents: read
+
+env:
+  HULY_SELFHOST_REF: ca3808a57c83518b971343df7d073753f38796ed
+  HULY_URL: http://localhost:8087
+  TARGET_VERSION: ${{ github.event.client_payload.version || inputs.huly_version || '' }}
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: shellcheck
+        run: shellcheck migrate-from-huly.sh tests/migration/check-images.sh
+      - name: Planner and merge tests
+        run: python3 -m unittest discover -s tests/migration -v
+      - name: Planner still runs on Python 3.8
+        # the oldest Python on supported servers; setup-python has no 3.8 for current runners
+        run: |
+          docker run --rm -v "$PWD/migration:/m:ro" python:3.8-slim \
+            python -c "import sys; sys.path.insert(0, '/m'); import huly_migrate"
+
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: hcengineering/huly-selfhost
+          ref: ${{ env.HULY_SELFHOST_REF }}
+          path: .upstream
+      - name: Image map covers upstream and is published
+        run: |
+          version=${TARGET_VERSION:-$(sed -n 's/^HULY_VERSION=//p' .template.huly.conf)}
+          tests/migration/check-images.sh .upstream "$version"
+
+  e2e:
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: new
+      - uses: actions/checkout@v7
+        with:
+          repository: hcengineering/huly-selfhost
+          ref: ${{ env.HULY_SELFHOST_REF }}
+          path: huly
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Pin version under test
+        if: env.TARGET_VERSION != ''
+        run: sed -i "s/^HULY_VERSION=.*/HULY_VERSION=${TARGET_VERSION}/" new/.template.huly.conf
+
+      - name: Install upstream Huly with typical changes
+        working-directory: huly
+        run: |
+          ./setup.sh --quick < /dev/null
+          python3 ../new/tests/migration/customize_huly.py .
+          docker compose up -d
+          docker compose restart nginx
+          # the smoke tests always come from this repository (with the health check they use)
+          rm -rf tests && cp -r ../new/tests . && cp ../new/healthcheck.sh .
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Create data on Huly
+        working-directory: huly
+        run: |
+          tests/smoke.sh
+          curl -fsS -o /dev/null "$HULY_URL/_mailpit/"
+          cd tests/ui
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test
+
+      - name: Dry run changes nothing
+        run: |
+          snapshot() { (cd "$1" && find . -path ./tests -prune -o -path ./.git -prune -o -path ./.migration -prune -o -type f -print0 | sort -z | xargs -0 sha256sum); }
+          snapshot huly > /tmp/huly.before
+          snapshot new > /tmp/new.before
+          new/migrate-from-huly.sh "$PWD/huly" --dry-run
+          snapshot huly | diff /tmp/huly.before -
+          snapshot new | diff /tmp/new.before -
+          docker compose --project-directory huly ps --format '{{.Image}}' | grep -q '^hardcoreeng/'
+
+      - name: Failed pull, then retry; interrupted before the switch leaves Huly running
+        run: |
+          # a registry outage during preparation: the config is already written here
+          if MIGRATE_TEST_FAIL_PULL=1 new/migrate-from-huly.sh "$PWD/huly" --yes; then exit 1; fi
+          grep -qx 'PHASE=preparing' new/.migration-state
+          [ -f new/huly_v7.conf ]
+          docker compose --project-directory huly ps --status running --format '{{.Image}}' | grep -q '^hardcoreeng/transactor'
+          # the retry redoes the preparation (real pull and nginx -t) instead of refusing
+          # the folder as an existing install
+          if MIGRATE_TEST_INTERRUPT_AFTER=prepared new/migrate-from-huly.sh "$PWD/huly" --yes; then exit 1; fi
+          grep -qx 'PHASE=prepared' new/.migration-state
+          # what the first attempt carried over is carried over again, not lost
+          grep -q 'migration-test-marker' new/nginx.conf
+          [ "$(cat new/mailpit-extra.conf)" = carried-over-config ]
+          docker compose --project-directory huly ps --status running --format '{{.Image}}' | grep -q '^hardcoreeng/transactor'
+          curl -fsS -o /dev/null "$HULY_URL/_mailpit/"
+
+      - name: Interrupted switch, then continued
+        run: |
+          cp huly/tests/.smoke-state huly/tests/.smoke-ui-state new/tests/
+          # stops after Huly is backed up and removed, before the new stack starts
+          if MIGRATE_TEST_INTERRUPT_AFTER=stopped new/migrate-from-huly.sh "$PWD/huly" --yes; then exit 1; fi
+          grep -qx 'PHASE=stopped' new/.migration-state
+          [ -z "$(docker ps -q --filter label=com.docker.compose.project=huly_v7)" ]
+          grep -q 'Rolling back to Huly' new/migration-report.md
+          # a dry run past the switch is refused and changes nothing
+          cp new/.migration-state /tmp/state.before
+          if new/migrate-from-huly.sh "$PWD/huly" --dry-run; then exit 1; fi
+          cmp new/.migration-state /tmp/state.before
+          [ -z "$(docker ps -aq --filter label=com.docker.compose.project=huly_v7)" ]
+          # running it again continues from .migration-state; it exits 0 only when services
+          # are healthy and every workspace is upgraded and active
+          new/migrate-from-huly.sh "$PWD/huly" --yes
+          grep -qx 'PHASE=done' new/.migration-state
+          cat new/migration-report.md
+
+      - name: Data survived
+        working-directory: new
+        run: |
+          tests/smoke.sh --verify
+          cd tests/ui
+          npm ci
+          SMOKE_MODE=verify npx playwright test
+
+      - name: Changes survived, images switched
+        working-directory: new
+        run: |
+          set -x
+          if docker compose ps --format '{{.Service}} {{.Image}}' | grep 'hardcoreeng/'; then exit 1; fi
+          docker compose ps --format '{{.Service}} {{.Image}}' | grep -q '^mail platformcollective/mail:'
+          docker compose ps --status running --format '{{.Service}}' | grep -qx mailpit
+          [ "$(docker compose exec -T transactor printenv MIGRATION_TEST_FLAG)" = kept ]
+          [ "$(docker compose exec -T mail printenv SMTP_PASSWORD)" = mailpit-accepts-anything ]
+          grep -q 'client_max_body_size 1G;' .huly.nginx
+          [ "$(docker compose exec -T mailpit cat /etc/mailpit-extra.conf)" = carried-over-config ]
+          # custom.conf values with spaces and '$' survive both bash (setup.sh) and Compose
+          bash -c 'set -e; source huly_v7.conf; [ "$MAIL_DISPLAY_NAME" = "Acme Mail \$team" ]'
+
+          curl -fsS -o /dev/null "$HULY_URL/_mailpit/"
+          ./healthcheck.sh
+
+      - name: Everything still works for new users
+        working-directory: new
+        run: tests/smoke.sh
+
+      - name: Roll back to Huly from the backup
+        run: |
+          # the way migration-report.md tells users to
+          backup=$(sed -n 's/^BACKUP_DIR=//p' new/.migration-state)
+          for a in cockroach files elastic redpanda; do [ -s "$backup/$a.tar.gz" ]; done
+          (cd new && docker compose down)
+          cp new/restore.sh huly/
+          (cd huly && ./restore.sh "$backup" --yes)
+          docker compose --project-directory huly ps --format '{{.Image}}' | grep -q '^hardcoreeng/transactor'
+          # huly/tests/.smoke-state is still the user created before the migration (the
+          # "new users" step overwrote the copy in new/, with a user the backup cannot have)
+          huly/tests/smoke.sh --verify
+          curl -fsS -o /dev/null "$HULY_URL/_mailpit/"
+
+      - name: Report failure
+        if: failure()
+        working-directory: new
+        run: tests/ci-report.sh || true
+
+      - name: Collect logs
+        if: always()
+        run: |
+          mkdir -p logs
+          cp new/migration-report.md new/.migration/plan.md logs/ 2>/dev/null || true
+          for d in new huly; do
+            docker compose --project-directory "$d" ps -a > "logs/$d-ps.txt" 2>&1 || true
+          done
+          for s in $(docker ps -a --format '{{.Names}}'); do
+            docker logs "$s" > "logs/$s.log" 2>&1 || true
+          done
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: migrate-from-huly-logs
+          path: |
+            logs/
+            huly/tests/ui/playwright-report/
+            new/tests/ui/playwright-report/
+            new/tests/ui/test-results/

@@ -4,6 +4,7 @@ nginx.conf
 nginx.conf.bak
 huly.conf
 huly_v7.conf
+huly_v7.conf.new
 custom.conf
 compose.override.yml
 .huly.secret

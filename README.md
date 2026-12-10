@@ -211,6 +211,11 @@ cd platform-selfhost
 
 This will generate a [huly_v7.conf](./huly_v7.conf) file with your chosen values and create your nginx config.
 
+> [!NOTE]
+> `setup.sh` needs `envsubst` (package `gettext-base` on Debian/Ubuntu), `openssl` and Docker with the
+> Compose plugin, and stops at the start if one of them is missing. To only write the config on a
+> machine without Docker, run `./setup.sh --no-start`.
+
 To add the generated configuration to your Nginx setup, run the following:
 
 ```bash

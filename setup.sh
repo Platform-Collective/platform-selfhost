@@ -363,6 +363,13 @@ export REDPANDA_SECRET=$(cat .rp.secret)
 # Build the new config next to the old one and switch only when it is complete, so a
 # failure here never leaves an empty or half-written config behind.
 NEW_CONFIG="$CONFIG_FILE.new"
+rm -f "$NEW_CONFIG"
+# The config holds SECRET and the database password: the new file takes over the
+# permissions of the old one (cp -p; the redirection below keeps the mode of an existing
+# file), so a config that was restricted with chmod stays restricted.
+if [ -f "$CONFIG_FILE" ]; then
+    cp -p "$CONFIG_FILE" "$NEW_CONFIG" || exit 1
+fi
 if ! { envsubst < .template.huly.conf && envsubst < ".template.db-${DB_TYPE}.conf"; } > "$NEW_CONFIG" \
    || ! grep -q '^HOST_ADDRESS=' "$NEW_CONFIG" || ! grep -q '^DB_TYPE=' "$NEW_CONFIG"; then
     rm -f "$NEW_CONFIG"

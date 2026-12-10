@@ -112,6 +112,15 @@ setup '||||||' --secret || fail "setup.sh failed: $(tail -3 "$WORK/out.log")"
     && ok "--secret generates a new secret on an existing install" || fail "--secret did not replace the secret"
 
 # ---------------------------------------------------------------------------
+case_name="config permissions"
+mode() { ls -l "$1" | cut -c1-10; }
+chmod 600 huly_v7.conf
+setup '||||||' || fail "setup.sh failed: $(tail -3 "$WORK/out.log")"
+[ "$(mode huly_v7.conf)" = "-rw-------" ] && ok "re-run keeps a restricted mode" || fail "mode after re-run: $(mode huly_v7.conf)"
+./setup.sh --quick --no-start > "$WORK/out.log" 2>&1 || fail "setup.sh failed: $(tail -3 "$WORK/out.log")"
+[ "$(mode huly_v7.conf)" = "-rw-------" ] && ok "--quick keeps a restricted mode" || fail "mode after --quick: $(mode huly_v7.conf)"
+
+# ---------------------------------------------------------------------------
 case_name="--reset-volumes"
 sed -i.bak 's|^VOLUME_FILES_PATH=.*|VOLUME_FILES_PATH=/srv/files|' huly_v7.conf && rm -f huly_v7.conf.bak
 ./setup.sh --reset-volumes > "$WORK/out.log" 2>&1 || fail "setup.sh failed: $(tail -3 "$WORK/out.log")"

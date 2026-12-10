@@ -50,6 +50,26 @@ docker compose up -d nginx
 If you run a **host** nginx in front of the stack (server installs), update it as well —
 see [Keeping the host nginx up to date](README.md#keeping-the-host-nginx-up-to-date).
 
+### `print` and `kvs` no longer publish host ports
+
+`compose.yml` used to publish `4005` (print) and `8094` (kvs) on every interface of the
+host, bypassing `HTTP_BIND` and, on most servers, the host firewall. Both services are only
+used inside the Docker network (`print` behind the bundled nginx, `kvs` by other services),
+so the port mappings are removed.
+
+**No changes required** unless something outside Docker talks to `localhost:4005` or
+`localhost:8094`. If it does, publish the port again in your `compose.override.yml`, bound
+to the loopback interface:
+
+```yaml
+services:
+  kvs:
+    ports:
+      - 127.0.0.1:8094:8094
+```
+
+Run `docker compose up -d` after `git pull` to recreate the two containers without the ports.
+
 ### Object storage: MinIO → Silo
 
 The upstream MinIO community edition is no longer maintained, so the `minio` service now runs [`pgsty/silo`](https://github.com/pgsty/silo) — a community-maintained MinIO fork that keeps the same S3 API, on-disk format and `MINIO_*` variables.

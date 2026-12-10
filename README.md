@@ -684,13 +684,19 @@ Redis can be used as an alternative backend for HulyPulse – for example, in mu
 
 The `print` service (printing to PDF and office document previews) is part of the default
 stack: `compose.yml` runs it, `front` gets `PRINT_URL=http${SECURE:+s}://${HOST_ADDRESS}/_print`,
-and the bundled nginx routes `/_print` to it. No extra configuration is needed.
+and the bundled nginx routes `/_print` to it.
 
 To check that it is reachable through the proxy:
 
 ```bash
 curl http://localhost:8087/_print/health   # use your own address; prints {"status":"ok",...}
 ```
+
+To print a page, the service opens it in its own browser at the platform's public address
+(`FRONT_URL`, built from `HOST_ADDRESS`), so that address must be reachable from inside the
+`print` container. With a domain name or a LAN IP it normally is. On a `localhost` install
+it is not (inside the container `localhost` is the container itself), so printing a page is
+not expected to work there.
 
 ## Export Service
 

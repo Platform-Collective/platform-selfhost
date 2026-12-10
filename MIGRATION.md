@@ -40,9 +40,18 @@ After `git pull`, restart the bundled nginx so it reads the new `.huly.nginx`:
 docker compose restart nginx
 ```
 
-If you had already uncommented the block yourself, `git pull` may refuse to overwrite your
-local change to `.huly.nginx`: run `git stash`, `git pull`, `git stash pop` and keep one
-copy of the `/_print` location.
+If you have edited `.huly.nginx` yourself (for example to uncomment `/_love`, `/_pulse` or
+another optional route, as the README describes), `git pull` refuses to overwrite the file.
+Keep your edits with:
+
+```bash
+git stash
+git pull
+git stash pop
+```
+
+If `git stash pop` reports a conflict in `.huly.nginx` (you had uncommented `/_print`
+too), keep a single copy of the `/_print` location.
 
 ### Bundled nginx: 1.21.3 → 1.30.8 (security)
 

@@ -28,6 +28,22 @@ fully supported.
 CockroachDB, and re-running `setup.sh` keeps it that way. `setup.sh` refuses to switch an
 existing install to another database, because data is not migrated between them.
 
+### `/_print` is routed by the bundled nginx
+
+The `print` service is part of the default stack and `front` points browsers at
+`/_print`, but the `/_print` location in `.huly.nginx` was still commented out, so those
+requests ended up at `front`. The location is now enabled.
+
+After `git pull`, restart the bundled nginx so it reads the new `.huly.nginx`:
+
+```bash
+docker compose restart nginx
+```
+
+If you had already uncommented the block yourself, `git pull` may refuse to overwrite your
+local change to `.huly.nginx`: run `git stash`, `git pull`, `git stash pop` and keep one
+copy of the `/_print` location.
+
 ### Bundled nginx: 1.21.3 → 1.30.8 (security)
 
 The bundled `nginx` container is updated to 1.30.8. Release 1.30.7 fixed the NGINX2Root

@@ -23,7 +23,7 @@ the database and file store, so excluding them keeps backups small and restores 
 Use `--full` if you want them included anyway.
 
 `.huly.nginx` is included because it is the file mounted into the nginx container, and
-the README has you edit it by hand to enable optional routes (love, print, `_pulse`,
+the README has you edit it by hand to enable optional routes (love, `_pulse`,
 aibot, github, telegram). Regenerating it with `nginx.sh` would drop those edits.
 
 ## Backup

@@ -124,6 +124,20 @@ if ! retry 120 account_answers; then
 fi
 ok "account service responds through the proxy"
 
+# front tells browsers to use /_print (PRINT_URL), so the proxy must route it to the print
+# service; without the route the request ends up at front, which answers with HTML.
+# Skipped for stacks without the service or the route (upstream Huly, older versions).
+if [ -n "$(docker compose ps -q print 2>/dev/null)" ] && grep -qE '^[[:space:]]*location /_print' .huly.nginx 2>/dev/null; then
+  print_healthy() {
+    curl -fsS --max-time 10 "$HULY_URL/_print/health" 2>/dev/null | jq -e '.status == "ok"' >/dev/null
+  }
+  if ! retry 120 print_healthy; then
+    code=$(curl -s -o /tmp/smoke-print.out -w '%{http_code}' --max-time 10 "$HULY_URL/_print/health" || true)
+    fail "print service does not answer at $HULY_URL/_print/health (HTTP $code: $(head -c 200 /tmp/smoke-print.out))"
+  fi
+  ok "print service responds through the proxy"
+fi
+
 # ---------------------------------------------------------------------------
 if [ "$MODE" = fresh ]; then
   step "Sign up and log in"

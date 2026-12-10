@@ -682,36 +682,15 @@ Redis can be used as an alternative backend for HulyPulse – for example, in mu
 
 ## Print Service
 
-1. Add `print` container to the docker-compose.yaml
+The `print` service (printing to PDF and office document previews) is part of the default
+stack: `compose.yml` runs it, `front` gets `PRINT_URL=http${SECURE:+s}://${HOST_ADDRESS}/_print`,
+and the bundled nginx routes `/_print` to it. No extra configuration is needed.
 
-    ```yaml
-      print:
-        image: platformcollective/print:${HULY_VERSION}
-        container_name: print
-        ports:
-          - 4005:4005
-        environment:
-          - STORAGE_CONFIG=minio|minio?accessKey=minioadmin&secretKey=minioadmin
-          - STATS_URL=http://stats:4900
-          - SECRET=${SECRET}
-          - ACCOUNTS_URL=http://account:3000
-          - FRONT_URL=http${SECURE:+s}://${HOST_ADDRESS}
-        restart: unless-stopped
-        networks:
-          - huly_net
-    ```
+To check that it is reachable through the proxy:
 
-2. Configure `front` service:
-
-    ```yaml
-      front:
-        ...
-        environment:
-          - PRINT_URL=http${SECURE:+s}://${HOST_ADDRESS}/_print
-        ...
-    ```
-
-3. Uncomment print section in `.huly.nginx` file and reload nginx
+```bash
+curl http://localhost:8087/_print/health   # use your own address; prints {"status":"ok",...}
+```
 
 ## Export Service
 

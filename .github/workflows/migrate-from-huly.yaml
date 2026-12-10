@@ -138,6 +138,12 @@ jobs:
         if: env.TARGET_VERSION != ''
         run: sed -i "s/^HULY_VERSION=.*/HULY_VERSION=${TARGET_VERSION}/" new/.template.huly.conf
 
+      - name: Pull images (retrying registry errors)
+        run: |
+          # upstream Huly's images and this repository's (which the migration pulls itself)
+          new/tests/pull-images.sh huly
+          new/tests/pull-images.sh new
+
       - name: Install upstream Huly with typical changes
         working-directory: huly
         run: |

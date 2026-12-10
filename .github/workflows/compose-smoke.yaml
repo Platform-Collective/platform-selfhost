@@ -1,6 +1,7 @@
 name: compose-smoke
 
 # Checks that the Docker Compose self-host setup actually works:
+#   setup-script  - setup.sh / nginx.sh write the right config (tests/setup-test.sh, no Docker)
 #   fresh-install - setup.sh --quick, then API smoke (tests/smoke.sh) and a browser smoke (tests/ui),
 #                   once per supported database (CockroachDB and PostgreSQL)
 #   upgrade       - install the previous version, create data, upgrade the way a user
@@ -44,6 +45,14 @@ env:
   TARGET_VERSION: ${{ github.event.client_payload.version || inputs.huly_version || '' }}
 
 jobs:
+  setup-script:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: setup.sh and nginx.sh write the right config
+        run: tests/setup-test.sh
+
   fresh-install:
     name: fresh-install (${{ matrix.db }})
     runs-on: ubuntu-latest
@@ -191,8 +200,9 @@ jobs:
       - name: Upgrade the way a user does
         if: steps.v.outputs.from != ''
         run: |
-          # keep secrets and test state, take the new config, re-run setup
-          cp old/.huly.secret old/.cr.secret old/.rp.secret new/
+          # keep the config, secrets and test state, take the new templates, re-run setup:
+          # the same as `git pull && ./setup.sh --quick` in the install folder
+          cp old/huly_v7.conf old/.huly.secret old/.cr.secret old/.rp.secret new/
           cp old/tests/.smoke-state old/tests/.smoke-ui-state new/tests/
           cd new
           [ -n "$TARGET_VERSION" ] && sed -i "s/^HULY_VERSION=.*/HULY_VERSION=${TARGET_VERSION}/" .template.huly.conf

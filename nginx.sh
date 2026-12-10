@@ -25,7 +25,8 @@ else
 fi
 
 # Update server_name and proxy_pass using sed
-sed -i.bak "s|server_name .*;|server_name ${HOST_ADDRESS};|" ./nginx.conf
+# server_name takes a host name only: a localhost/IP install has HOST_ADDRESS=host:port
+sed -i.bak "s|server_name .*;|server_name ${HOST_ADDRESS%%:*};|" ./nginx.conf
 sed -i.bak "s|proxy_pass .*;|proxy_pass http://${HTTP_BIND:-127.0.0.1}:${HTTP_PORT};|" ./nginx.conf
 
 # Update listen directive to either port 80 or 443, while preserving IP address
@@ -61,7 +62,7 @@ else
 # DO NOT MODIFY, CHANGES WILL BE OVERWRITTEN
 server {
     listen ${IP_ADDRESS:+${IP_ADDRESS}:}80;
-    server_name ${HOST_ADDRESS};
+    server_name ${HOST_ADDRESS%%:*};
     return 301 https://\$host\$request_uri;
 }
 # DO NOT REMOVE COMMENT !" >> ./nginx.conf

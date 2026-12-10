@@ -118,6 +118,9 @@ This will:
 
 Access the platform at **http://localhost:8087** (wait ~60 seconds for services to initialize). To stop all services, run `docker compose down` from the `platform-selfhost` folder.
 
+Running `./setup.sh --quick` again in a folder that already has an install keeps that install's
+settings (address, port, volumes, database) and only skips the prompts.
+
 To try it on PostgreSQL instead of CockroachDB, run `./setup.sh --quick --db postgres`
 (see [Choosing a database](#choosing-a-database)).
 

@@ -53,9 +53,10 @@ see [Keeping the host nginx up to date](README.md#keeping-the-host-nginx-up-to-d
 ### `print` and `kvs` no longer publish host ports
 
 `compose.yml` used to publish `4005` (print) and `8094` (kvs) on every interface of the
-host, bypassing `HTTP_BIND` and, on most servers, the host firewall. Both services are only
-used inside the Docker network (`print` behind the bundled nginx, `kvs` by other services),
-so the port mappings are removed.
+host, bypassing `HTTP_BIND` and, on most servers, the host firewall. Neither port is needed
+from outside: `print` is meant to be reached through the bundled nginx under `/_print`, and
+`kvs` is only used by other services inside the Docker network. The port mappings are
+removed, so the only port the stack publishes is the bundled nginx (`HTTP_BIND:HTTP_PORT`).
 
 **No changes required** unless something outside Docker talks to `localhost:4005` or
 `localhost:8094`. If it does, publish the port again in your `compose.override.yml`, bound
@@ -67,6 +68,10 @@ services:
     ports:
       - 127.0.0.1:8094:8094
 ```
+
+On a PostgreSQL install `compose.override.yml` is not picked up by itself, because the config
+sets `COMPOSE_FILE`: add the file to that line as described in
+[Choosing a database](README.md#choosing-a-database).
 
 Run `docker compose up -d` after `git pull` to recreate the two containers without the ports.
 

@@ -10,7 +10,7 @@ on:
 jobs:
   kind-selfhost:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
         - name: "Checkout repository"
           uses: actions/checkout@v7
@@ -66,10 +66,12 @@ jobs:
             echo 127.0.0.1 transactor.huly.example | sudo tee -a /etc/hosts
             echo 127.0.0.1 collaborator.huly.example | sudo tee -a /etc/hosts
             kubectl apply -R -f .
-            kubectl wait --for=condition=Available deployment/cockroachdb-single-node --timeout 3m
-            kubectl wait --for=condition=Available deployment/transactor --timeout 3m
+            # All images are pulled from Docker Hub at once when the manifests are applied; a
+            # slow pull (cockroach is the largest) has taken over 3 minutes, so wait longer.
+            kubectl wait --for=condition=Available deployment/cockroachdb-single-node --timeout 10m
+            kubectl wait --for=condition=Available deployment/transactor --timeout 10m
             kubectl delete pod -l app=account
-            kubectl wait --for=condition=Available deployment/account --timeout 3m
+            kubectl wait --for=condition=Available deployment/account --timeout 5m
         - name: "Check login"
           run: |
             token=$(curl -v -H 'Content-Type: application/json' \
@@ -83,6 +85,16 @@ jobs:
               -H 'Content-Type: application/json' \
               -H 'Accept: */*' \
               -H "Authorization: Bearer $token"
+
+        - name: Cluster state on failure
+          if: failure()
+          run: |
+            kubectl get pods -o wide || true
+            # events show why a pod is stuck (image pull in progress or failing, scheduling, ...)
+            kubectl get events --sort-by=.lastTimestamp | tail -60 || true
+            for p in $(kubectl get pods --no-headers | awk '{split($2, r, "/")} $3 != "Running" || r[1] != r[2] {print $1}'); do
+              echo "::group::logs $p"; kubectl logs "$p" --all-containers --tail 60 || true; echo "::endgroup::"
+            done
 
         - name: Cleanup resources
           if: ${{ success() || failure() || cancelled() }}

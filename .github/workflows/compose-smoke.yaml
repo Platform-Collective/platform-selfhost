@@ -64,6 +64,9 @@ jobs:
         if: env.TARGET_VERSION != ''
         run: sed -i "s/^HULY_VERSION=.*/HULY_VERSION=${TARGET_VERSION}/" .template.huly.conf
 
+      - name: Pull images (retrying registry errors)
+        run: tests/pull-images.sh . compose.yml ${{ matrix.db == 'postgres' && 'compose.postgres.yml' || '' }}
+
       - name: Install (setup.sh --quick --db ${{ matrix.db }})
         run: |
           grep '^HULY_VERSION=' .template.huly.conf
@@ -171,6 +174,7 @@ jobs:
           # the smoke tests themselves always come from the new checkout
           rm -rf tests && cp -r ../new/tests .
           sed -i "s/^HULY_VERSION=.*/HULY_VERSION=${{ steps.v.outputs.from }}/" .template.huly.conf
+          ../new/tests/pull-images.sh .
           ./setup.sh --quick < /dev/null
 
       - uses: actions/setup-node@v7
@@ -196,6 +200,7 @@ jobs:
           cp old/tests/.smoke-state old/tests/.smoke-ui-state new/tests/
           cd new
           [ -n "$TARGET_VERSION" ] && sed -i "s/^HULY_VERSION=.*/HULY_VERSION=${TARGET_VERSION}/" .template.huly.conf
+          tests/pull-images.sh .
           (cd ../old && docker compose down)   # without -v: data volumes are kept
           ./setup.sh --quick < /dev/null
 

@@ -144,8 +144,6 @@ services:
 
   print:
     image: platformcollective/print:${HULY_VERSION}
-    ports:
-      - 4005:4005
     environment:
       - STORAGE_CONFIG=minio|minio?accessKey=minioadmin&secretKey=minioadmin
       - STATS_URL=http://stats:4900
@@ -279,8 +277,6 @@ services:
     depends_on:
       cockroach:
         condition: service_started
-    ports:
-      - 8094:8094
     environment:
       - HULY_DB_CONNECTION=${CR_DB_URL:-}
       - HULY_TOKEN_SECRET=${SECRET}

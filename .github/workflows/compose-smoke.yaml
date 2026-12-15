@@ -233,7 +233,9 @@ jobs:
           check "HULY_VERSION in the config" "$(conf HULY_VERSION)" "${{ steps.v.outputs.to }}"
           check "DOCKER_NAME in the config" "$(conf DOCKER_NAME)" "$FIXTURE_PROJECT"
           check "VOLUME_FILES_PATH in the config" "$(conf VOLUME_FILES_PATH)" "$FIXTURE_FILES"
-          check "SECRET in the config" "$(conf SECRET)" "$(cat ../old/.huly.secret)"
+          # compared without printing it
+          [ "$(conf SECRET)" = "$(cat ../old/.huly.secret)" ] && echo "SECRET in the config: unchanged" \
+            || { echo "::error title=upgrade::SECRET in the config differs from the old install's .huly.secret"; exit 1; }
           # the running stack is the old project on the old volumes, not a second, empty one
           minio=$(docker compose ps -q minio)
           check "Compose project of the running stack" \

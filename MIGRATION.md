@@ -28,6 +28,12 @@ fully supported.
 CockroachDB, and re-running `setup.sh` keeps it that way. `setup.sh` refuses to switch an
 existing install to another database, because data is not migrated between them.
 
+### `setup.sh --quick` keeps an existing install
+
+Running `./setup.sh --quick` in a folder that already has `huly_v7.conf` no longer resets it
+to `localhost:8087`; it keeps the stored settings (address, port, title, volume paths,
+`DOCKER_NAME`) and only skips the prompts. To start over, remove `huly_v7.conf` first.
+
 ### `/_print` is routed by the bundled nginx
 
 The `print` service is part of the default stack and `front` points browsers at

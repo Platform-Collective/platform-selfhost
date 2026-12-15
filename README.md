@@ -118,6 +118,9 @@ This will:
 
 Access the platform at **http://localhost:8087** (wait ~60 seconds for services to initialize). To stop all services, run `docker compose down` from the `platform-selfhost` folder.
 
+Running `./setup.sh --quick` again in a folder that already has an install keeps that install's
+settings (address, port, volumes, database) and only skips the prompts.
+
 To try it on PostgreSQL instead of CockroachDB, run `./setup.sh --quick --db postgres`
 (see [Choosing a database](#choosing-a-database)).
 
@@ -207,6 +210,11 @@ cd platform-selfhost
 ```
 
 This will generate a [huly_v7.conf](./huly_v7.conf) file with your chosen values and create your nginx config.
+
+> [!NOTE]
+> `setup.sh` needs `envsubst` (package `gettext-base` on Debian/Ubuntu), `openssl` and Docker with the
+> Compose plugin, and stops at the start if one of them is missing. To only write the config on a
+> machine without Docker, run `./setup.sh --no-start`.
 
 To add the generated configuration to your Nginx setup, run the following:
 

@@ -3,7 +3,7 @@ CONFIG_FILE="huly_v7.conf"
 
 # Parse command line arguments
 RESET_VOLUMES=false
-SECRET=false
+NEW_SECRET=false
 QUICK=false
 NO_START=false
 DB_ARG=""
@@ -11,7 +11,7 @@ DB_ARG=""
 while [ $# -gt 0 ]; do
     case $1 in
         --secret)
-            SECRET=true
+            NEW_SECRET=true
             ;;
         --reset-volumes)
             RESET_VOLUMES=true
@@ -59,16 +59,35 @@ case "$DB_ARG" in
 esac
 
 if [ "$RESET_VOLUMES" == true ]; then
+    if [ ! -f "$CONFIG_FILE" ]; then
+        echo "$CONFIG_FILE not found: nothing to reset. Run ./setup.sh first."
+        exit 1
+    fi
     echo -e "\033[33m--reset-volumes flag detected: Resetting all volume paths to default Docker named volumes.\033[0m"
-    sed -i \
+    # -i.bak: the form of in-place editing that both GNU and BSD/macOS sed accept
+    sed -i.bak \
         -e '/^VOLUME_ELASTIC_PATH=/s|=.*|=|' \
         -e '/^VOLUME_FILES_PATH=/s|=.*|=|' \
         -e '/^VOLUME_CR_DATA_PATH=/s|=.*|=|' \
         -e '/^VOLUME_CR_CERTS_PATH=/s|=.*|=|' \
         -e '/^VOLUME_PG_DATA_PATH=/s|=.*|=|' \
         -e '/^VOLUME_REDPANDA_PATH=/s|=.*|=|' \
-        "$CONFIG_FILE"
+        "$CONFIG_FILE" || exit 1
+    rm -f "$CONFIG_FILE.bak"
     exit 0
+fi
+
+# Fail before asking anything or touching the config, not halfway through.
+missing_tools=()
+command -v envsubst >/dev/null 2>&1 || missing_tools+=("envsubst (package 'gettext-base' on Debian/Ubuntu, 'gettext' elsewhere)")
+command -v openssl >/dev/null 2>&1 || missing_tools+=("openssl")
+if [ "$NO_START" != true ] && ! docker compose version >/dev/null 2>&1; then
+    missing_tools+=("docker with the Compose plugin (https://docs.docker.com/engine/install/), or pass --no-start to only write the config")
+fi
+if [ ${#missing_tools[@]} -gt 0 ]; then
+    echo -e "\033[1;31msetup.sh cannot run, missing:\033[0m"
+    printf '  - %s\n' "${missing_tools[@]}"
+    exit 1
 fi
 
 # Database type. An existing install keeps the database it was created with: a config
@@ -87,8 +106,26 @@ if [[ -n "$DB_ARG" && -n "$EXISTING_DB_TYPE" && "$DB_ARG" != "$EXISTING_DB_TYPE"
 fi
 DB_TYPE="${DB_ARG:-$EXISTING_DB_TYPE}"
 
-# Quick mode: use all defaults, skip prompts
-if [ "$QUICK" == true ]; then
+# A localhost/IP install is stored with its port (localhost:8087), a domain without one.
+LOCAL_HOST_RE='^(localhost|([0-9]{1,3}\.){3}[0-9]{1,3})(:[0-9]*)?$'
+
+# Quick mode: no prompts. A new install gets the defaults; an existing one keeps its
+# settings (address, port, volumes, DOCKER_NAME, title, ...): resetting them would, for
+# example, start the platform under another project name with empty volumes.
+if [ "$QUICK" == true ] && [ -f "$CONFIG_FILE" ]; then
+    source "$CONFIG_FILE"
+    DB_TYPE="${DB_TYPE:-cockroach}"
+    echo -e "\033[1;34m🚀 Quick setup mode - $CONFIG_FILE exists, keeping its settings\033[0m"
+    _HTTP_PORT="${HTTP_PORT:-8087}"
+    _HOST_ADDRESS="${HOST_ADDRESS:-localhost:${_HTTP_PORT}}"
+    _SECURE="${SECURE:+true}"
+    _VOLUME_ELASTIC_PATH="$VOLUME_ELASTIC_PATH"
+    _VOLUME_FILES_PATH="$VOLUME_FILES_PATH"
+    _VOLUME_CR_DATA_PATH="$VOLUME_CR_DATA_PATH"
+    _VOLUME_CR_CERTS_PATH="$VOLUME_CR_CERTS_PATH"
+    _VOLUME_PG_DATA_PATH="$VOLUME_PG_DATA_PATH"
+    _VOLUME_REDPANDA_PATH="$VOLUME_REDPANDA_PATH"
+elif [ "$QUICK" == true ]; then
     DB_TYPE="${DB_TYPE:-cockroach}"
     echo -e "\033[1;34m🚀 Quick setup mode - using defaults for fast verification\033[0m"
     _HOST_ADDRESS="localhost:8087"
@@ -104,6 +141,11 @@ else
 
 if [ -f "$CONFIG_FILE" ]; then
     source "$CONFIG_FILE"
+fi
+
+# Offer the bare host: the port is asked for next and added again below.
+if [[ "$HOST_ADDRESS" =~ $LOCAL_HOST_RE ]]; then
+    HOST_ADDRESS="${HOST_ADDRESS%%:*}"
 fi
 
 while true; do
@@ -136,11 +178,10 @@ while true; do
     fi
 done
 
-echo "$_HOST_ADDRESS $HOST_ADDRESS $_HTTP_PORT $HTTP_PORT"
-
-if [[ "$_HOST_ADDRESS" == "localhost" || "$_HOST_ADDRESS" == "127.0.0.1" || "$_HOST_ADDRESS" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}:?$ ]]; then
-    _HOST_ADDRESS="${_HOST_ADDRESS%:}:${_HTTP_PORT}"
-    SECURE=""
+if [[ "$_HOST_ADDRESS" =~ $LOCAL_HOST_RE ]]; then
+    # localhost or an IP: served by the bundled nginx on HTTP_PORT, without SSL
+    _HOST_ADDRESS="${_HOST_ADDRESS%%:*}:${_HTTP_PORT}"
+    _SECURE=""
 else
     while true; do
         if [[ -n "$SECURE" ]]; then
@@ -266,12 +307,41 @@ echo -e "\n\033[1;34mDocker Volume Configuration:\033[0m"
 
 fi # End of non-quick mode
 
-if [ ! -f .huly.secret ] || [ "$SECRET" == true ]; then
-  openssl rand -hex 32 > .huly.secret
-  echo "Secret generated and stored in .huly.secret"
+# The signing secret and the config that carries it (SECRET=) are replaced together.
+# A new secret (--secret, or a first run) is only staged here, in .huly.secret.new; it
+# takes the place of .huly.secret further down, once the new config is complete. While
+# the two are switched, the previous secret is kept in .huly.secret.old.
+SECRET_FILE=".huly.secret"
+SECRET_BACKUP="$SECRET_FILE.old"
+STAGED_SECRET=""
+
+# .huly.secret.old is only there if an earlier run was interrupted while switching. If the
+# config does not carry the secret in .huly.secret, that run did not finish: undo it.
+if [ -f "$SECRET_BACKUP" ]; then
+    if [ -f "$SECRET_FILE" ] && [ -f "$CONFIG_FILE" ] \
+       && grep -qxF "SECRET=$(cat "$SECRET_FILE")" "$CONFIG_FILE"; then
+        rm -f "$SECRET_BACKUP"
+    else
+        mv -f "$SECRET_BACKUP" "$SECRET_FILE" || exit 1
+        echo -e "\033[33mAn earlier run was interrupted while replacing the secret: the previous secret is back in $SECRET_FILE.\033[0m"
+    fi
+fi
+
+if [ ! -f "$SECRET_FILE" ] || [ "$NEW_SECRET" == true ]; then
+  STAGED_SECRET="$SECRET_FILE.new"
+  rm -f "$STAGED_SECRET"
+  # as for the config below: a new secret keeps the permissions of the one it replaces
+  if [ -f "$SECRET_FILE" ]; then
+      cp -p "$SECRET_FILE" "$STAGED_SECRET" || exit 1
+  fi
+  if ! openssl rand -hex 32 > "$STAGED_SECRET" || [ ! -s "$STAGED_SECRET" ]; then
+      rm -f "$STAGED_SECRET"
+      echo -e "\033[1;31mCould not generate a new secret; nothing was changed.\033[0m"
+      exit 1
+  fi
 else
   echo -e "\033[33m.huly.secret already exists, not overwriting."
-  echo "Run this script with --secret to generate a new secret."
+  echo -e "Run this script with --secret to generate a new secret.\033[0m"
 fi
 
 if [ "$DB_TYPE" == "cockroach" ] && [ ! -f .cr.secret ]; then
@@ -314,13 +384,28 @@ export VOLUME_CR_DATA_PATH=$_VOLUME_CR_DATA_PATH
 export VOLUME_CR_CERTS_PATH=$_VOLUME_CR_CERTS_PATH
 export VOLUME_PG_DATA_PATH=$_VOLUME_PG_DATA_PATH
 export VOLUME_REDPANDA_PATH=$_VOLUME_REDPANDA_PATH
-export HULY_SECRET=$(cat .huly.secret)
+export HULY_SECRET=$(cat "${STAGED_SECRET:-$SECRET_FILE}")
 [ "$DB_TYPE" == "cockroach" ] && export COCKROACH_SECRET=$(cat .cr.secret)
 [ "$DB_TYPE" == "postgres" ] && export PG_SECRET=$(cat .pg.secret)
 export REDPANDA_SECRET=$(cat .rp.secret)
 
-envsubst < .template.huly.conf > $CONFIG_FILE
-envsubst < ".template.db-${DB_TYPE}.conf" >> $CONFIG_FILE
+# Build the new config next to the old one and switch only when it is complete, so a
+# failure here never leaves an empty or half-written config behind.
+NEW_CONFIG="$CONFIG_FILE.new"
+rm -f "$NEW_CONFIG"
+# The config holds SECRET and the database password: the new file takes over the
+# permissions of the old one (cp -p; the redirection below keeps the mode of an existing
+# file), so a config that was restricted with chmod stays restricted.
+if [ -f "$CONFIG_FILE" ]; then
+    cp -p "$CONFIG_FILE" "$NEW_CONFIG" || exit 1
+fi
+if ! { envsubst < .template.huly.conf && envsubst < ".template.db-${DB_TYPE}.conf"; } > "$NEW_CONFIG" \
+   || ! grep -q '^HOST_ADDRESS=' "$NEW_CONFIG" || ! grep -q '^DB_TYPE=' "$NEW_CONFIG" \
+   || [ -z "$HULY_SECRET" ] || ! grep -qxF "SECRET=$HULY_SECRET" "$NEW_CONFIG"; then
+    rm -f "$NEW_CONFIG" ${STAGED_SECRET:+"$STAGED_SECRET"}
+    echo -e "\033[1;31mCould not generate $CONFIG_FILE from the templates; nothing was changed.\033[0m"
+    exit 1
+fi
 
 # custom.conf holds your own variables (for services you added in compose.override.yml,
 # for example). The config above is regenerated on every run, so they live there instead.
@@ -329,8 +414,36 @@ if [ -f custom.conf ]; then
         echo ""
         echo "# --- from custom.conf (edit that file, not this section) ---"
         grep -vE '^[[:space:]]*(#|$)' custom.conf
-    } >> $CONFIG_FILE
+    } >> "$NEW_CONFIG"
 fi
+
+# Put the new secret (if one was staged) and the new config in place. If either step
+# fails, the previous secret comes back and the previous config is still there, so the
+# install is left as it was and a later run does not pick up half of the change.
+publish_failed() {
+    if [ -n "$STAGED_SECRET" ]; then
+        if [ -f "$SECRET_BACKUP" ]; then
+            mv -f "$SECRET_BACKUP" "$SECRET_FILE" \
+                || echo -e "\033[1;31mCould not put the previous secret back: it is in $SECRET_BACKUP, copy it to $SECRET_FILE.\033[0m"
+        else
+            rm -f "$SECRET_FILE"   # there was no secret before this run
+        fi
+    fi
+    rm -f "$NEW_CONFIG" ${STAGED_SECRET:+"$STAGED_SECRET"}
+    echo -e "\033[1;31mCould not write $1; the previous secret and config were kept.\033[0m"
+    exit 1
+}
+if [ -n "$STAGED_SECRET" ]; then
+    if [ -f "$SECRET_FILE" ] && ! cp -p "$SECRET_FILE" "$SECRET_BACKUP"; then
+        rm -f "$NEW_CONFIG" "$STAGED_SECRET" "$SECRET_BACKUP"
+        echo -e "\033[1;31mCould not back up $SECRET_FILE; nothing was changed.\033[0m"
+        exit 1
+    fi
+    mv "$STAGED_SECRET" "$SECRET_FILE" || publish_failed "$SECRET_FILE"
+fi
+mv "$NEW_CONFIG" "$CONFIG_FILE" || publish_failed "$CONFIG_FILE"
+rm -f "$SECRET_BACKUP"
+[ -n "$STAGED_SECRET" ] && echo "Secret generated and stored in $SECRET_FILE"
 
 source "$CONFIG_FILE"
 
@@ -402,7 +515,7 @@ if [ "$QUICK" == true ]; then
     echo -e "\033[1;32m✅ Quick setup complete!\033[0m"
     echo -e "\033[1;34m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
     echo ""
-    echo -e "🌐 Access the platform at: \033[1;36mhttp://localhost:8087\033[0m"
+    echo -e "🌐 Access the platform at: \033[1;36mhttp${SECURE:+s}://${HOST_ADDRESS}\033[0m"
     echo ""
     echo -e "⏳ Wait ~60 seconds for all services to initialize..."
     echo -e "📊 Check status with: \033[1;33mdocker compose ps\033[0m"

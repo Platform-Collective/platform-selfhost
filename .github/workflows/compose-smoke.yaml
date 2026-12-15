@@ -4,9 +4,10 @@ name: compose-smoke
 #   setup-script  - setup.sh / nginx.sh write the right config (tests/setup-test.sh, no Docker)
 #   fresh-install - setup.sh --quick, then API smoke (tests/smoke.sh) and a browser smoke (tests/ui),
 #                   once per supported database (CockroachDB and PostgreSQL)
-#   upgrade       - install the previous version, create data, upgrade the way a user
-#                   does (new config + setup.sh), check the data is still there
-#                   (CockroachDB: the database every existing install runs)
+#   upgrade       - install the previous version with its own project name and a folder
+#                   for the files volume, create data, upgrade the way a user does (keep
+#                   the config, setup.sh --quick), check that the settings and the data
+#                   are still there (CockroachDB: the database every existing install runs)
 #
 # Triggers:
 #   pull_request / push to main       - version from .template.huly.conf; upgrade runs
@@ -142,6 +143,10 @@ jobs:
   upgrade:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # the old install is not a default one: the upgrade has to keep both settings
+      FIXTURE_PROJECT: upgrade_fixture
+      FIXTURE_FILES: /tmp/huly-upgrade-fixture/files
     steps:
       - uses: actions/checkout@v7
         with:
@@ -184,7 +189,12 @@ jobs:
           rm -rf tests && cp -r ../new/tests .
           sed -i "s/^HULY_VERSION=.*/HULY_VERSION=${{ steps.v.outputs.from }}/" .template.huly.conf
           ../new/tests/pull-images.sh .
-          ./setup.sh --quick < /dev/null
+          # write the config, give the files volume its own folder, then start
+          mkdir -p "$FIXTURE_FILES"
+          DOCKER_NAME="$FIXTURE_PROJECT" ./setup.sh --quick --no-start < /dev/null
+          sed -i "s|^VOLUME_FILES_PATH=.*|VOLUME_FILES_PATH=$FIXTURE_FILES|" huly_v7.conf
+          grep -E '^(HULY_VERSION|DOCKER_NAME|VOLUME_FILES_PATH)=' huly_v7.conf
+          docker compose up -d
 
       - uses: actions/setup-node@v7
         if: steps.v.outputs.from != ''
@@ -213,6 +223,25 @@ jobs:
           tests/pull-images.sh .
           (cd ../old && docker compose down)   # without -v: data volumes are kept
           ./setup.sh --quick < /dev/null
+
+      - name: Settings survived the upgrade
+        if: steps.v.outputs.from != ''
+        working-directory: new
+        run: |
+          conf() { sed -n "s/^$1=//p" huly_v7.conf | tail -1; }
+          check() { echo "$1: '$2'"; [ "$2" = "$3" ] || { echo "::error title=upgrade::$1 is '$2', expected '$3'"; exit 1; }; }
+          check "HULY_VERSION in the config" "$(conf HULY_VERSION)" "${{ steps.v.outputs.to }}"
+          check "DOCKER_NAME in the config" "$(conf DOCKER_NAME)" "$FIXTURE_PROJECT"
+          check "VOLUME_FILES_PATH in the config" "$(conf VOLUME_FILES_PATH)" "$FIXTURE_FILES"
+          check "SECRET in the config" "$(conf SECRET)" "$(cat ../old/.huly.secret)"
+          # the running stack is the old project on the old volumes, not a second, empty one
+          minio=$(docker compose ps -q minio)
+          check "Compose project of the running stack" \
+            "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$minio")" "$FIXTURE_PROJECT"
+          check "files volume of the running stack" \
+            "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$minio")" "$FIXTURE_FILES"
+          check "Compose projects on this host" "$(docker compose ls -a -q | sort | paste -sd' ')" "$FIXTURE_PROJECT"
+          check "database volumes on this host" "$(docker volume ls -q | grep '_cr_data$' | paste -sd' ')" "${FIXTURE_PROJECT}_cr_data"
 
       - name: Data survived the upgrade
         if: steps.v.outputs.from != ''

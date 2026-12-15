@@ -111,18 +111,43 @@ upload=$(jq -r '.UPLOAD_URL // empty' <<<"$CONFIG")
 [[ "$upload" == /* || "$upload" == "$HULY_URL"* ]] || fail "config.json: UPLOAD_URL=$upload is not public"
 ok "UPLOAD_URL=$upload"
 
-# any JSON-RPC answer (even an error for an unknown method) means nginx reaches
-# the account service; 502/504 or HTML would mean a broken proxy route
+# A JSON-RPC answer means nginx reaches the account service; 502/504 or HTML would mean a
+# broken proxy route. The probe is a login with an unknown address: the account service
+# answers unknown methods at once, but real methods only after its database is ready
+# (connection and schema migrations), so only an answer to this one means it can serve
+# requests. Any answer will do, the expected one is an error.
+ACCOUNT_PROBE='{"method":"login","params":{"email":"smoke-probe@example.invalid","password":"x"}}'
 account_answers() {
   curl -sS --max-time 10 -X POST "$ACCOUNTS_URL" -H 'Content-Type: application/json' \
-    -d '{"method":"smokePing","params":{}}' 2>/dev/null | jq -e 'has("error") or has("result")' >/dev/null
+    -d "$ACCOUNT_PROBE" 2>/dev/null | jq -e 'has("error") or has("result")' >/dev/null
 }
-if ! retry 120 account_answers; then
+if ! retry 180 account_answers; then
   code=$(curl -s -o /tmp/smoke-account.out -w '%{http_code}' --max-time 10 -X POST "$ACCOUNTS_URL" \
-    -H 'Content-Type: application/json' -d '{"method":"smokePing","params":{}}' || true)
-  fail "account service does not answer JSON-RPC at $ACCOUNTS_URL (HTTP $code: $(head -c 200 /tmp/smoke-account.out))"
+    -H 'Content-Type: application/json' -d "$ACCOUNT_PROBE" || true)
+  docker compose logs --no-color --tail 40 account > /tmp/smoke-account.log 2>&1 || true
+  cat /tmp/smoke-account.log
+  if [ "$code" = 000 ]; then
+    why="it accepts connections but does not answer (database not ready: connection or migrations)"
+  else
+    why="HTTP $code: $(head -c 200 /tmp/smoke-account.out)"
+  fi
+  FAIL_CONTEXT=/tmp/smoke-account.log fail "account service is not ready at $ACCOUNTS_URL within 180s: $why"
 fi
-ok "account service responds through the proxy"
+ok "account service responds through the proxy and its database is ready"
+
+# front tells browsers to use /_print (PRINT_URL), so the proxy must route it to the print
+# service; without the route the request ends up at front, which answers with HTML.
+# Skipped for stacks without the service or the route (upstream Huly, older versions).
+if [ -n "$(docker compose ps -q print 2>/dev/null)" ] && grep -qE '^[[:space:]]*location /_print' .huly.nginx 2>/dev/null; then
+  print_healthy() {
+    curl -fsS --max-time 10 "$HULY_URL/_print/health" 2>/dev/null | jq -e '.status == "ok"' >/dev/null
+  }
+  if ! retry 120 print_healthy; then
+    code=$(curl -s -o /tmp/smoke-print.out -w '%{http_code}' --max-time 10 "$HULY_URL/_print/health" || true)
+    fail "print service does not answer at $HULY_URL/_print/health (HTTP $code: $(head -c 200 /tmp/smoke-print.out))"
+  fi
+  ok "print service responds through the proxy"
+fi
 
 # ---------------------------------------------------------------------------
 if [ "$MODE" = fresh ]; then

@@ -7,6 +7,17 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 0
 
+# Report on the stack in this folder; if it has none (in the migration e2e test a failure
+# before the switch happens while upstream Huly runs from another folder), on the Compose
+# project that has running containers.
+if [ -z "$(docker compose ps -q 2>/dev/null)" ]; then
+  other=$(docker ps --format '{{.Label "com.docker.compose.project.working_dir"}}' | grep -v '^$' | sort -u | head -1)
+  if [ -n "$other" ] && [ -d "$other" ]; then
+    echo "No stack in $PWD; reporting on the running project in $other"
+    cd "$other" || exit 0
+  fi
+fi
+
 annotate() { # annotate <title> <file>
   local msg
   msg=$(tail -c 3500 "$2")

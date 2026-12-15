@@ -28,6 +28,31 @@ fully supported.
 CockroachDB, and re-running `setup.sh` keeps it that way. `setup.sh` refuses to switch an
 existing install to another database, because data is not migrated between them.
 
+### `/_print` is routed by the bundled nginx
+
+The `print` service is part of the default stack and `front` points browsers at
+`/_print`, but the `/_print` location in `.huly.nginx` was still commented out, so those
+requests ended up at `front`. The location is now enabled.
+
+After `git pull`, restart the bundled nginx so it reads the new `.huly.nginx`:
+
+```bash
+docker compose restart nginx
+```
+
+If you have edited `.huly.nginx` yourself (for example to uncomment `/_love`, `/_pulse` or
+another optional route, as the README describes), `git pull` refuses to overwrite the file.
+Keep your edits with:
+
+```bash
+git stash
+git pull
+git stash pop
+```
+
+If `git stash pop` reports a conflict in `.huly.nginx` (you had uncommented `/_print`
+too), keep a single copy of the `/_print` location.
+
 ### Bundled nginx: 1.21.3 → 1.30.8 (security)
 
 The bundled `nginx` container is updated to 1.30.8. Release 1.30.7 fixed the NGINX2Root
@@ -49,6 +74,31 @@ docker compose up -d nginx
 
 If you run a **host** nginx in front of the stack (server installs), update it as well —
 see [Keeping the host nginx up to date](README.md#keeping-the-host-nginx-up-to-date).
+
+### `print` and `kvs` no longer publish host ports
+
+`compose.yml` used to publish `4005` (print) and `8094` (kvs) on every interface of the
+host, bypassing `HTTP_BIND` and, on most servers, the host firewall. Neither port is needed
+from outside: `print` is meant to be reached through the bundled nginx under `/_print`, and
+`kvs` is only used by other services inside the Docker network. The port mappings are
+removed, so the only port the stack publishes is the bundled nginx (`HTTP_BIND:HTTP_PORT`).
+
+**No changes required** unless something outside Docker talks to `localhost:4005` or
+`localhost:8094`. If it does, publish the port again in your `compose.override.yml`, bound
+to the loopback interface:
+
+```yaml
+services:
+  kvs:
+    ports:
+      - 127.0.0.1:8094:8094
+```
+
+On a PostgreSQL install `compose.override.yml` is not picked up by itself, because the config
+sets `COMPOSE_FILE`: add the file to that line as described in
+[Choosing a database](README.md#choosing-a-database).
+
+Run `docker compose up -d` after `git pull` to recreate the two containers without the ports.
 
 ### Object storage: MinIO → Silo
 

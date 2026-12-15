@@ -307,12 +307,41 @@ echo -e "\n\033[1;34mDocker Volume Configuration:\033[0m"
 
 fi # End of non-quick mode
 
-if [ ! -f .huly.secret ] || [ "$NEW_SECRET" == true ]; then
-  openssl rand -hex 32 > .huly.secret
-  echo "Secret generated and stored in .huly.secret"
+# The signing secret and the config that carries it (SECRET=) are replaced together.
+# A new secret (--secret, or a first run) is only staged here, in .huly.secret.new; it
+# takes the place of .huly.secret further down, once the new config is complete. While
+# the two are switched, the previous secret is kept in .huly.secret.old.
+SECRET_FILE=".huly.secret"
+SECRET_BACKUP="$SECRET_FILE.old"
+STAGED_SECRET=""
+
+# .huly.secret.old is only there if an earlier run was interrupted while switching. If the
+# config does not carry the secret in .huly.secret, that run did not finish: undo it.
+if [ -f "$SECRET_BACKUP" ]; then
+    if [ -f "$SECRET_FILE" ] && [ -f "$CONFIG_FILE" ] \
+       && grep -qxF "SECRET=$(cat "$SECRET_FILE")" "$CONFIG_FILE"; then
+        rm -f "$SECRET_BACKUP"
+    else
+        mv -f "$SECRET_BACKUP" "$SECRET_FILE" || exit 1
+        echo -e "\033[33mAn earlier run was interrupted while replacing the secret: the previous secret is back in $SECRET_FILE.\033[0m"
+    fi
+fi
+
+if [ ! -f "$SECRET_FILE" ] || [ "$NEW_SECRET" == true ]; then
+  STAGED_SECRET="$SECRET_FILE.new"
+  rm -f "$STAGED_SECRET"
+  # as for the config below: a new secret keeps the permissions of the one it replaces
+  if [ -f "$SECRET_FILE" ]; then
+      cp -p "$SECRET_FILE" "$STAGED_SECRET" || exit 1
+  fi
+  if ! openssl rand -hex 32 > "$STAGED_SECRET" || [ ! -s "$STAGED_SECRET" ]; then
+      rm -f "$STAGED_SECRET"
+      echo -e "\033[1;31mCould not generate a new secret; nothing was changed.\033[0m"
+      exit 1
+  fi
 else
   echo -e "\033[33m.huly.secret already exists, not overwriting."
-  echo "Run this script with --secret to generate a new secret."
+  echo -e "Run this script with --secret to generate a new secret.\033[0m"
 fi
 
 if [ "$DB_TYPE" == "cockroach" ] && [ ! -f .cr.secret ]; then
@@ -355,7 +384,7 @@ export VOLUME_CR_DATA_PATH=$_VOLUME_CR_DATA_PATH
 export VOLUME_CR_CERTS_PATH=$_VOLUME_CR_CERTS_PATH
 export VOLUME_PG_DATA_PATH=$_VOLUME_PG_DATA_PATH
 export VOLUME_REDPANDA_PATH=$_VOLUME_REDPANDA_PATH
-export HULY_SECRET=$(cat .huly.secret)
+export HULY_SECRET=$(cat "${STAGED_SECRET:-$SECRET_FILE}")
 [ "$DB_TYPE" == "cockroach" ] && export COCKROACH_SECRET=$(cat .cr.secret)
 [ "$DB_TYPE" == "postgres" ] && export PG_SECRET=$(cat .pg.secret)
 export REDPANDA_SECRET=$(cat .rp.secret)
@@ -371,8 +400,9 @@ if [ -f "$CONFIG_FILE" ]; then
     cp -p "$CONFIG_FILE" "$NEW_CONFIG" || exit 1
 fi
 if ! { envsubst < .template.huly.conf && envsubst < ".template.db-${DB_TYPE}.conf"; } > "$NEW_CONFIG" \
-   || ! grep -q '^HOST_ADDRESS=' "$NEW_CONFIG" || ! grep -q '^DB_TYPE=' "$NEW_CONFIG"; then
-    rm -f "$NEW_CONFIG"
+   || ! grep -q '^HOST_ADDRESS=' "$NEW_CONFIG" || ! grep -q '^DB_TYPE=' "$NEW_CONFIG" \
+   || [ -z "$HULY_SECRET" ] || ! grep -qxF "SECRET=$HULY_SECRET" "$NEW_CONFIG"; then
+    rm -f "$NEW_CONFIG" ${STAGED_SECRET:+"$STAGED_SECRET"}
     echo -e "\033[1;31mCould not generate $CONFIG_FILE from the templates; nothing was changed.\033[0m"
     exit 1
 fi
@@ -387,7 +417,33 @@ if [ -f custom.conf ]; then
     } >> "$NEW_CONFIG"
 fi
 
-mv "$NEW_CONFIG" "$CONFIG_FILE" || exit 1
+# Put the new secret (if one was staged) and the new config in place. If either step
+# fails, the previous secret comes back and the previous config is still there, so the
+# install is left as it was and a later run does not pick up half of the change.
+publish_failed() {
+    if [ -n "$STAGED_SECRET" ]; then
+        if [ -f "$SECRET_BACKUP" ]; then
+            mv -f "$SECRET_BACKUP" "$SECRET_FILE" \
+                || echo -e "\033[1;31mCould not put the previous secret back: it is in $SECRET_BACKUP, copy it to $SECRET_FILE.\033[0m"
+        else
+            rm -f "$SECRET_FILE"   # there was no secret before this run
+        fi
+    fi
+    rm -f "$NEW_CONFIG" ${STAGED_SECRET:+"$STAGED_SECRET"}
+    echo -e "\033[1;31mCould not write $1; the previous secret and config were kept.\033[0m"
+    exit 1
+}
+if [ -n "$STAGED_SECRET" ]; then
+    if [ -f "$SECRET_FILE" ] && ! cp -p "$SECRET_FILE" "$SECRET_BACKUP"; then
+        rm -f "$NEW_CONFIG" "$STAGED_SECRET" "$SECRET_BACKUP"
+        echo -e "\033[1;31mCould not back up $SECRET_FILE; nothing was changed.\033[0m"
+        exit 1
+    fi
+    mv "$STAGED_SECRET" "$SECRET_FILE" || publish_failed "$SECRET_FILE"
+fi
+mv "$NEW_CONFIG" "$CONFIG_FILE" || publish_failed "$CONFIG_FILE"
+rm -f "$SECRET_BACKUP"
+[ -n "$STAGED_SECRET" ] && echo "Secret generated and stored in $SECRET_FILE"
 
 source "$CONFIG_FILE"
 

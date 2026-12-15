@@ -8,6 +8,8 @@ huly_v7.conf.new
 custom.conf
 compose.override.yml
 .huly.secret
+.huly.secret.new
+.huly.secret.old
 .cr.secret
 .pg.secret
 .rp.secret

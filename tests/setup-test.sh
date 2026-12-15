@@ -4,7 +4,8 @@
 #
 # Runs setup.sh --no-start in a scratch copy of the repository, with the answers to its
 # prompts on stdin, and checks the config it writes: a fresh install, re-running on an
-# existing install, --quick on an existing install, --secret, and missing prerequisites.
+# existing install, --quick on an existing install, --secret (also when the config cannot
+# be written), and missing prerequisites.
 #
 # Usage: tests/setup-test.sh
 
@@ -157,6 +158,67 @@ else
 fi
 cmp -s huly_v7.conf "$WORK/before.conf" && ok "existing config untouched" || fail "config was modified"
 [ ! -e huly_v7.conf.new ] && ok "no partial config left behind" || fail "huly_v7.conf.new left behind"
+
+# ---------------------------------------------------------------------------
+# --secret must not replace .huly.secret unless the config that carries it is written too:
+# otherwise the next plain run would pick the new secret up after this one reported failure.
+unchanged() { # unchanged <what>: config and secret are as saved in $WORK/before.*
+    cmp -s huly_v7.conf "$WORK/before.conf" && ok "$1: config untouched" || fail "$1: config was modified"
+    cmp -s .huly.secret "$WORK/before.secret" && ok "$1: secret untouched" || fail "$1: .huly.secret was replaced"
+    local left
+    left=$(ls -A | grep -E '^(huly_v7\.conf\.new|\.huly\.secret\.(new|old))$' | tr '\n' ' ' || true)
+    [ -z "$left" ] && ok "$1: no temporary files left behind" || fail "$1: left behind: $left"
+}
+mkdir "$WORK/fail-envsubst" "$WORK/fail-mv"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/fail-envsubst/envsubst"
+# an mv that cannot write the config (as on a full disk or a read-only file)
+printf '#!/bin/sh\nfor a; do :; done\n[ "$a" = huly_v7.conf ] && { echo "mv: cannot move to $a" >&2; exit 1; }\nexec %s "$@"\n' \
+    "$(command -v mv)" > "$WORK/fail-mv/mv"
+chmod +x "$WORK/fail-envsubst/envsubst" "$WORK/fail-mv/mv"
+
+case_name="--secret with a failing envsubst"
+cp huly_v7.conf "$WORK/before.conf"
+cp .huly.secret "$WORK/before.secret"
+if PATH="$WORK/fail-envsubst:$PATH" ./setup.sh --quick --no-start --secret > "$WORK/out.log" 2>&1; then
+    fail "setup.sh succeeded although the config could not be generated"
+else
+    ok "setup.sh fails"
+fi
+unchanged "after the failure"
+./setup.sh --quick --no-start > "$WORK/out.log" 2>&1 || fail "setup.sh failed: $(tail -3 "$WORK/out.log")"
+unchanged "after a plain re-run"
+
+case_name="--secret when the config cannot be replaced"
+if PATH="$WORK/fail-mv:$PATH" ./setup.sh --quick --no-start --secret > "$WORK/out.log" 2>&1; then
+    fail "setup.sh succeeded although the config could not be written"
+else
+    ok "setup.sh fails"
+fi
+unchanged "after the failure"
+./setup.sh --quick --no-start > "$WORK/out.log" 2>&1 || fail "setup.sh failed: $(tail -3 "$WORK/out.log")"
+unchanged "after a plain re-run"
+
+case_name="--secret interrupted between the secret and the config"
+# what a run killed at that point leaves: the new secret in place, the previous one in .old
+cp .huly.secret .huly.secret.old
+echo "interrupted-rotation" > .huly.secret
+./setup.sh --quick --no-start > "$WORK/out.log" 2>&1 || fail "setup.sh failed: $(tail -3 "$WORK/out.log")"
+unchanged "after the next run"
+
+case_name="--secret after the failures"
+./setup.sh --quick --no-start --secret > "$WORK/out.log" 2>&1 || fail "setup.sh failed: $(tail -3 "$WORK/out.log")"
+! cmp -s .huly.secret "$WORK/before.secret" && [ "$(conf SECRET)" = "$(cat .huly.secret)" ] \
+    && ok "a new secret is in .huly.secret and in the config" || fail "--secret did not replace the secret"
+[ ! -e .huly.secret.old ] && [ ! -e .huly.secret.new ] && ok "no temporary files left behind" || fail "temporary secret files left behind"
+
+start "new install with a failing envsubst"
+if PATH="$WORK/fail-envsubst:$PATH" ./setup.sh --quick --no-start > "$WORK/out.log" 2>&1; then
+    fail "setup.sh succeeded although the config could not be generated"
+else
+    ok "setup.sh fails"
+fi
+[ ! -e huly_v7.conf ] && [ ! -e .huly.secret ] && [ ! -e .huly.secret.new ] \
+    && ok "no config and no secret written" || fail "left behind: $(ls -A | grep -E 'huly_v7|huly\.secret' | tr '\n' ' ')"
 
 echo ""
 if [ "$failed" = 0 ]; then

@@ -354,6 +354,23 @@ CR_CACHE=2GiB
 
 Then recreate the database container with `docker compose up -d cockroach`.
 
+An existing Docker Compose install gets `512MiB` the next time its database container is
+recreated, also when `CR_CACHE` is empty or missing from `huly_v7.conf`.
+
+Size the cache to the memory the database can use. CockroachDB recommends that the cache, the SQL
+memory (25% of the available memory by default) and the time-series memory (at least 64 MiB) together
+stay within 75% of the memory available to it, and warns at startup when they do not. With `512MiB`
+and the other defaults, that takes at least 1152 MiB. Below about 1800 MiB it still reports at
+startup that it lowered its Go memory limit (`--max-go-memory`). If the database container is
+limited to less than 1152 MiB, for example to 1 GiB, keep the CockroachDB default:
+
+```bash
+CR_CACHE=128MiB
+```
+
+On Kubernetes, the Helm chart takes `--set cockroach.cache=128MiB`. The plain manifest has no
+setting for it: edit `--cache` in `kube/cockroach/cockroach-deployment.yaml`.
+
 ## Redpanda Configuration
 
 When using a production deployment of Redpanda with topics auto-creation turned off, you'll need to manually create the following topics:

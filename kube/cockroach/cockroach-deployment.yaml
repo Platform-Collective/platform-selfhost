@@ -25,6 +25,7 @@
             args:
               - start-single-node
               - --accept-sql-without-tls
+              - --cache=512MiB
             env:
               - name: COCKROACH_DATABASE
                 value: "defaultdb"

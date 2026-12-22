@@ -341,6 +341,19 @@ docker compose up -d
 > [!WARNING]
 > When changing from named volumes to host paths (or vice versa), make sure to migrate your data appropriately to avoid data loss.
 
+## CockroachDB Cache
+
+CockroachDB caches 128 MiB of data by default, and the memory it uses to buffer writes is taken
+from the same budget. On a busy install little or nothing is left for reads, and opening items gets slow.
+`compose.yml` therefore sets the cache to `512MiB`. If the host has memory to spare, raise it by
+setting `CR_CACHE` in `huly_v7.conf`:
+
+```bash
+CR_CACHE=2GiB
+```
+
+Then recreate the database container with `docker compose up -d cockroach`.
+
 ## Redpanda Configuration
 
 When using a production deployment of Redpanda with topics auto-creation turned off, you'll need to manually create the following topics:

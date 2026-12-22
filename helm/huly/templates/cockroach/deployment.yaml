@@ -26,6 +26,7 @@ spec:
           args:
             - start-single-node
             - --insecure
+            - --cache={{ .Values.cockroach.cache | default "512MiB" }}
           ports:
             - name: grpc
               containerPort: 26257

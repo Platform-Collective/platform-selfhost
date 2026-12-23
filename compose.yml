@@ -12,7 +12,7 @@ services:
 
   cockroach:
     image: cockroachdb/cockroach:latest-v24.2
-    command: start-single-node --accept-sql-without-tls
+    command: start-single-node --accept-sql-without-tls --cache=${CR_CACHE:-512MiB}
     environment:
       - COCKROACH_DATABASE=${CR_DATABASE:-}
       - COCKROACH_USER=${CR_USERNAME:-}

@@ -129,6 +129,8 @@ cockroach:
   image: cockroachdb/cockroach:latest-v24.2
   database: defaultdb
   username: selfhost
+  # Block cache size. The CockroachDB default (128MiB) is too small to keep data cached.
+  cache: 512MiB
   storage: 10Gi
   storageClassName: ""
   resources: {}

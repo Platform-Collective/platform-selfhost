@@ -283,6 +283,7 @@ Each infra service can be disabled to use an external instance. When disabled, p
 |-----|-------------|---------|
 | `cockroach.enabled` | Deploy built-in CockroachDB | `true` |
 | `cockroach.image` | CockroachDB image | `cockroachdb/cockroach:latest-v24.2` |
+| `cockroach.cache` | Block cache size | `512MiB` |
 | `cockroach.storage` | Data PVC size | `10Gi` |
 | `cockroach.storageClassName` | PVC storage class (empty = cluster default) | `""` |
 | `cockroach.database` | Database name | `defaultdb` |

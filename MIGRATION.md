@@ -18,6 +18,19 @@ WARNING: if you are migrating from v6 see [v0.7.204](#v07204) for details.
 > [!CAUTION]
 > Do not upgrade directly from v6 to v7. Direct upgrades will lock your deployment with MongoDB-specific data, making the future migration significantly more complex. Follow the migration instructions below instead.
 
+### CockroachDB cache: 128 MiB → 512 MiB
+
+The bundled CockroachDB now starts with `--cache=512MiB`. It used to run with its 128 MiB default,
+which leaves little or nothing for reads on a busy install. The database can use up to 384 MiB more
+memory than before.
+
+An existing install gets the new size the next time the database container is recreated from the
+updated files (`docker compose up -d` after `git pull`, `helm upgrade`, or applying the updated
+plain manifest), also when `CR_CACHE` is empty or missing from `huly_v7.conf`.
+
+**No changes required** unless the database container has a memory limit below 1152 MiB. In
+that case keep the previous size, as described in [CockroachDB Cache](README.md#cockroachdb-cache).
+
 ### PostgreSQL as an alternative to CockroachDB
 
 New installs can now run on PostgreSQL instead of CockroachDB: `./setup.sh --db postgres`

@@ -302,6 +302,7 @@ export LAST_NAME_FIRST=${LAST_NAME_FIRST:-true}
 export DB_TYPE=$DB_TYPE
 export CR_DATABASE=${CR_DATABASE:-defaultdb}
 export CR_USERNAME=${CR_USERNAME:-selfhost}
+export CR_CACHE=${CR_CACHE:-}
 export PG_DATABASE=${PG_DATABASE:-huly}
 export PG_USERNAME=${PG_USERNAME:-selfhost}
 export REDPANDA_ADMIN_USER=${REDPANDA_ADMIN_USER:-superadmin}
